@@ -1,0 +1,48 @@
+# QAE config — MIMIC-IV Waveform
+# Raw windows (N, 128) -> amplitude encoding -> 7 data qubits.
+# Train/val are 0% anomaly (use as-is). Test has 30% injected anomalies.
+dataset: mimic4
+model_name: qae
+seed: 42
+device: auto              # auto -> cpu (2^7 statevector is tiny)
+
+model:
+  coded_qubits: 6         # m=6 = canonical MIMIC bottleneck (trash=1, total qubits=9).
+                          # Selected on validation (min best_val_loss) across the m3-m6 sweep;
+                          # test AUC 0.5631 after the raw-test-array anomaly fix (2026-06-23).
+
+qae:
+  bound: 0.0              # amplitude-loader L2 error tolerance (0 = exact)
+  precision: float32      # training/scoring dtype; float32 is ~30-60x faster on GPU
+                          # and AUC-equivalent (verify_qae proves exactness in float64)
+  n_layers: 3             # canonical capacity (matches MIT-BIH blessed config);
+                          # params = n_layers*n*2 + trash*2. NB: after the raw-test-array fix
+                          # the MIMIC QAE scores ~0.56 (above chance); residual gap to the
+                          # classical ~0.71 is from amplitude encoding's GLOBAL L2 norm masking
+                          # single-channel scale anomalies (see QAE_Complete_Report §8.5).
+  n_seeds: 5              # multi-seed restarts (42,43,..); keep best normal-only val score
+  score_mode: trash       # "trash" (1 - P(trash=0)) | "reconstruction" (encode/decode fidelity)
+  m_sweep: [3, 4, 5, 6]   # RQ2 compression points; total qubits 2n-m+1 in {12,11,10,9}
+  num_shots: 4096         # swap-test shot-based robustness check (best config only)
+  shot_check_subset: 200  # test windows for the shot check (cloud; the slow part)
+  shot_check_backend: simulator
+
+train:
+  lr: 0.1
+  max_epochs: 80
+  patience: 12            # early stop on normal-only val score
+  batch_size: 1024        # larger batch for full-data throughput (esp. on GPU)
+
+data:                     # FULL splits — identical train/val/test to the LSTM/TCN
+  n_train: null           # baselines (fair comparison). null = use the entire split.
+  n_val: null             # (set integers here to subsample for a quick test run)
+  n_test: null
+
+eval:
+  threshold_rule: percentile  # val is 0% anomaly -> percentile (same as the baselines)
+  percentile: 95
+
+paths:
+  checkpoint_dir: checkpoints
+  results_dir: results
+  cache_dir: cache/qae_synth

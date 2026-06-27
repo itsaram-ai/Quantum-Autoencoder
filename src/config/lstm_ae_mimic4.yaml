@@ -1,0 +1,31 @@
+# LSTM-AE config — MIMIC-IV Waveform (primary dataset)
+# Windows: (N, 128) -> (T=32, C=4) channel-major [II, Pleth, Resp, ABP], z-score.
+# Train/val are 0% anomaly by construction (synthetic anomalies live in test only).
+# => max-F1 on val is impossible (no positives); use percentile of normal-val scores.
+dataset: mimic4
+model_name: lstm_ae
+seed: 42
+device: auto            # auto -> cuda if available, else cpu
+
+model:
+  hidden_size: 64
+  num_layers: 1
+  latent_dim: 8         # bottleneck (RQ2 compression point); smaller window/codes
+  dropout: 0.0
+  decode_reverse: true  # EncDec-AD reverse-order reconstruction
+
+train:
+  batch_size: 256
+  lr: 0.001
+  max_epochs: 100
+  patience: 10          # early stop on normal-only val reconstruction loss
+  grad_clip: 1.0        # max grad norm (null to disable)
+  max_train_windows: null
+
+eval:
+  threshold_rule: percentile   # val is anomaly-free -> percentile rule
+  percentile: 95               # flag scores above 95th pct of normal-val scores
+
+paths:
+  checkpoint_dir: checkpoints
+  results_dir: results

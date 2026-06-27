@@ -1,0 +1,46 @@
+# QAE config — MIT-BIH Arrhythmia
+# Raw windows (N, 256) -> amplitude encoding -> 8 data qubits (no z-score; the QAE
+# path uses amplitude encoding's inherent L2 normalisation).
+# Train is 39.2% anomaly -> filtered to normal-only. Val HAS anomalies (16.4%) -> max_f1.
+dataset: mitbih
+model_name: qae
+seed: 42
+device: auto              # auto -> cpu (2^8 statevector is tiny)
+
+model:
+  coded_qubits: 5         # m=5 = blessed canonical bottleneck (trash=3, AUC 0.668 @ L3)
+
+qae:
+  bound: 0.0              # amplitude-loader L2 error tolerance (0 = exact)
+  precision: float32      # training/scoring dtype; float32 is ~30-60x faster on GPU
+                          # and AUC-equivalent (verify_qae proves exactness in float64)
+  n_layers: 3             # CANONICAL capacity (2026-06-19 sweep): m5/L3 -> AUC 0.668 (≈TCN),
+                          # in the val-S 0.15-0.20 sweet band. params = n_layers*n*2 + trash*2 = 54.
+                          # n_layers=4 over-compresses -> AUC collapses (0.43); see capacity grid.
+                          # Capacity is FIXED a priori (like baseline latent_dim) — NOT val-selectable.
+  n_seeds: 5              # multi-seed restarts (42,43,..); keep best normal-only val score
+  score_mode: trash       # "trash" (1 - P(trash=0)) | "reconstruction" (encode/decode fidelity)
+  m_sweep: [5, 6, 7]      # RQ2 compression points; total qubits 2n-m+1 in {12,11,10}
+  num_shots: 4096         # swap-test shot-based robustness check (best config only)
+  shot_check_subset: 200  # test windows for the shot check (cloud; the slow part)
+  shot_check_backend: simulator
+
+train:
+  lr: 0.1                 # PQCs tolerate larger steps than the deep nets
+  max_epochs: 80
+  patience: 12            # early stop on normal-only val score
+  batch_size: 1024        # larger batch for full-data throughput (esp. on GPU)
+
+data:                     # FULL splits — identical train/val/test to the LSTM/TCN
+  n_train: null           # baselines (fair comparison). null = use the entire split.
+  n_val: null             # (set integers here to subsample for a quick test run)
+  n_test: null
+
+eval:
+  threshold_rule: max_f1  # val has anomalies -> max_f1 (same as the baselines)
+  percentile: 95
+
+paths:
+  checkpoint_dir: checkpoints
+  results_dir: results
+  cache_dir: cache/qae_synth

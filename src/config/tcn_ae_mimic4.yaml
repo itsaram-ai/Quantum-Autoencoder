@@ -1,0 +1,31 @@
+# TCN-AE config — MIMIC-IV Waveform (drop-in twin of lstm_ae_mimic4.yaml)
+# Windows: (N, 128) -> (T=32, C=4) channel-major [II, Pleth, Resp, ABP], z-score.
+# Train/val are 0% anomaly; val anomaly-free -> percentile threshold rule.
+dataset: mimic4
+model_name: tcn_ae
+seed: 42
+device: auto            # auto -> cuda if available, else cpu
+
+model:
+  channels: 32          # conv width per temporal block
+  num_levels: 4         # dilations 1,2,4,8 -> receptive field 61 >= 32 (no over-dilation)
+  kernel_size: 3
+  latent_dim: 8         # bottleneck channels; code_size = 8 * (32/4) = 64 (2x)
+  pool: 4               # time-axis downsample factor (must divide 32)
+  dropout: 0.0
+
+train:
+  batch_size: 256       # matched to LSTM-AE for a fair budget
+  lr: 0.001
+  max_epochs: 100
+  patience: 10          # early stop on normal-only val reconstruction loss
+  grad_clip: 1.0
+  max_train_windows: null
+
+eval:
+  threshold_rule: percentile   # val is anomaly-free -> percentile rule (same as LSTM-AE)
+  percentile: 95
+
+paths:
+  checkpoint_dir: checkpoints
+  results_dir: results

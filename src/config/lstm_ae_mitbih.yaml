@@ -1,0 +1,31 @@
+# LSTM-AE config — MIT-BIH Arrhythmia (secondary validation dataset)
+# Windows: (N, 256) -> (T=128, C=2) channel-major [MLII, V5], z-score normalised.
+# Train set is 39.2% anomaly -> filtered to normal-only before training.
+# Val set HAS anomalies (16.4%) -> threshold chosen by max-F1 on val.
+dataset: mitbih
+model_name: lstm_ae
+seed: 42
+device: auto            # auto -> cuda if available, else cpu
+
+model:
+  hidden_size: 64
+  num_layers: 1
+  latent_dim: 16        # bottleneck (RQ2 compression point)
+  dropout: 0.0
+  decode_reverse: true  # EncDec-AD reverse-order reconstruction
+
+train:
+  batch_size: 256
+  lr: 0.001
+  max_epochs: 100
+  patience: 10          # early stop on normal-only val reconstruction loss
+  grad_clip: 1.0        # max grad norm (null to disable)
+  max_train_windows: null   # GPU -> no subsampling; train on all normal windows
+
+eval:
+  threshold_rule: max_f1    # max_f1 | percentile (val has anomalies -> max_f1)
+  percentile: 95            # used only if threshold_rule == percentile
+
+paths:
+  checkpoint_dir: checkpoints
+  results_dir: results

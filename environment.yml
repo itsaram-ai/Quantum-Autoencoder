@@ -1,0 +1,21 @@
+# Conda environment for the Quantum-AE project.
+#   conda env create -f environment.yml
+#   conda activate quantum-ae
+name: quantum-ae
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.10
+  - numpy>=1.24
+  - scipy>=1.10
+  - scikit-learn>=1.3
+  - pandas>=2.0
+  - matplotlib>=3.7
+  - tqdm>=4.65
+  - pyyaml>=6.0
+  - pip
+  - pip:
+      - torch>=2.0
+      - wfdb>=4.1
+      - classiq==1.17.0

@@ -1,0 +1,39 @@
+# ─────────────────────────────────────────────────────────────
+#  Files intentionally kept out of version control
+# ─────────────────────────────────────────────────────────────
+
+# Datasets — downloaded from PhysioNet, large, and under their own
+# database licences (ODC-BY / ODbL). See README → Datasets.
+# Ignore everything in data/ except the layout documentation.
+/data/*
+!/data/README.md
+
+# Generated artefacts (all regenerable from the pipeline)
+cache/
+checkpoints/
+logs/
+*.log
+
+# Bulky result arrays — keep the metrics (*.json) and figures (*.png)
+results/*.npy
+results/*.npz
+
+# Local-only academic material (not part of the public project)
+_private/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+.venv/
+env/
+venv/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local tooling 

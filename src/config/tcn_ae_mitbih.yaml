@@ -1,0 +1,32 @@
+# TCN-AE config — MIT-BIH Arrhythmia (drop-in twin of lstm_ae_mitbih.yaml)
+# Windows: (N, 256) -> (T=128, C=2) channel-major [MLII, V5], z-score normalised.
+# Train set is 39.2% anomaly -> filtered to normal-only before training.
+# Val set HAS anomalies -> threshold chosen by max-F1 on val.
+dataset: mitbih
+model_name: tcn_ae
+seed: 42
+device: auto            # auto -> cuda if available, else cpu
+
+model:
+  channels: 32          # conv width per temporal block
+  num_levels: 6         # dilations 1,2,4,8,16,32 -> receptive field 253 >= 128
+  kernel_size: 3
+  latent_dim: 16        # bottleneck channels; code_size = 16 * (128/16) = 128 (2x)
+  pool: 16              # time-axis downsample factor (must divide 128)
+  dropout: 0.0
+
+train:
+  batch_size: 256       # matched to LSTM-AE for a fair budget
+  lr: 0.001
+  max_epochs: 100
+  patience: 10          # early stop on normal-only val reconstruction loss
+  grad_clip: 1.0
+  max_train_windows: null
+
+eval:
+  threshold_rule: max_f1    # val has anomalies -> max_f1 (same rule as LSTM-AE)
+  percentile: 95
+
+paths:
+  checkpoint_dir: checkpoints
+  results_dir: results
