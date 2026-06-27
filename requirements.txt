@@ -1,0 +1,25 @@
+# Python 3.10 — core dependencies for the Quantum-AE project.
+# For a fully pinned, reproducible environment use environment.yml, or regenerate
+# exact versions with:  conda run -n quantum-ae pip freeze > requirements.txt
+
+# Numerical / data
+numpy>=1.24
+scipy>=1.10
+scikit-learn>=1.3
+pandas>=2.0
+
+# PhysioNet / WFDB signal I/O
+wfdb>=4.1
+
+# Classical baselines (LSTM-AE, TCN-AE)
+torch>=2.0
+
+# Quantum autoencoder (Classiq platform)
+classiq==1.17.0
+
+# Plotting & progress bars
+matplotlib>=3.7
+tqdm>=4.65
+
+# YAML config files
+pyyaml>=6.0

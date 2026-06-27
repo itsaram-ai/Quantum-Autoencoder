@@ -1,0 +1,5 @@
+dataset,n_qubits,coded_qubits,trash_qubits,total_qubits,n_layers,bound,n_params,circuit_depth,loader_depth,circuit_width,cx_count,synth_time_swaptest_s,backend
+mimic4,7,5,2,10,3,0.0,46,289,240,10,163,17.64,classiq:simulator_statevector
+mimic4,7,6,1,9,3,0.0,44,282,240,9,155,23.42,classiq:simulator_statevector
+mitbih,8,5,3,12,3,0.0,54,552,493,12,302,23.0,classiq:simulator_statevector
+mitbih,8,5,3,12,4,0.0,70,562,493,12,310,21.63,classiq:simulator_statevector
