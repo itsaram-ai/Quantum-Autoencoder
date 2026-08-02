@@ -1,22 +1,17 @@
-"""Classiq side of the QAE (WP3) — circuit builders, synthesis-metrics cache, and the
-shot-based swap-test path.
+"""The Classiq side of the quantum autoencoder.
 
-Kept separate from ``models/qae.py`` so the local training loop never imports Classiq.
-Used for three things only:
-  1. Resource table — synthesise the QAE swap-test circuit once per (dataset, m, bound)
-     and record depth / width / CX-count (data-independent structure, confirmed by the
-     Step-1 probe). Cached + resumable.
-  2. The shot-based robustness check on the best config (num_shots=4096 swap test).
-     Per-window synthesis is cached + resumable (the slow, cloud-bound part).
-  3. Ground-truth verification of the local statevector engine (see src/verify_qae.py).
+Kept apart from ``models/qae.py`` so that training never imports Classiq. Used for
+three things only: the circuit resource table, the shot-based check on the best
+configuration, and verifying the local engine in ``src/verify_qae.py``.
 
-Encoder ansatz + swap-test objective adapted from the Classiq Quantum Autoencoder
-notebook [14] (explore/algorithms/QML/quantum_autoencoder); Romero et al. [16]. The only
-change from the notebook is amplitude encoding via ``inplace_prepare_amplitudes``.
+The encoder ansatz and the swap-test objective come from the Classiq quantum
+autoencoder notebook [8], which follows Romero, Olson and Aspuru-Guzik [7]. The version
+here generalises the notebook one, and the loader uses amplitude encoding rather than
+the notebook's angle encoding. See ``APPENDIX_CODE_SOURCES.md``.
 
-NOTE: deliberately NO ``from __future__ import annotations`` — Classiq's @qfunc
-declaration inferrer evaluates parameter annotations eagerly, and stringifying them
-(PEP 563) breaks resolution of closure-captured dimensions like ``Output[QArray[m]]``.
+This file deliberately does not use ``from __future__ import annotations``. Classiq
+reads the annotations on a ``@qfunc`` as it declares it, so turning them into strings
+stops it working out register sizes taken from the surrounding function.
 """
 
 import hashlib
@@ -39,23 +34,23 @@ from classiq.execution import (
 ROOT = Path(__file__).resolve().parent.parent
 
 
-# ─── Encoder ansatz (hardware-efficient generalisation of Classiq QAE notebook [14]) ──
+# The encoder ansatz, generalised from the Classiq notebook one [8].
 
 def _make_encoder_ansatz(n_layers: int):
-    """Build the @qfunc encoder ansatz for a given ``n_layers`` (Python int, baked in).
+    """Build the encoder circuit for a given depth.
 
-    ``n_layers`` repetitions of {RY(theta) + RZ(phi) on every qubit; circular CX
-    entanglement CX(i, i+1) for i=0..n-2 then CX(n-1, 0)}, followed by a final
-    RY(theta) + RZ(phi) on each trash qubit only. Parameter count = n_layers*n*2 + trash*2.
+    The circuit repeats a block ``n_layers`` times. Each block applies an RY and an RZ
+    rotation to every qubit, then entangles the qubits in a ring. A final RY and RZ go
+    on the trash qubits only. The notebook version uses RY alone, entangles in a line
+    rather than a ring, and ties the depth to the number of trash qubits.
 
-    Parameter ordering (must stay identical to ``models.qae.QAEEncoder._evolve``): for
-    layer ``r`` and qubit ``i``, RY = exe_params[r*n*2 + 2*i], RZ = exe_params[r*n*2 + 2*i+1];
-    final trash layer (base = n_layers*n*2) on trash qubit ``j``: RY = exe_params[base + 2*j],
-    RZ = exe_params[base + 2*j+1]. Generalises the minimal notebook ansatz [14] (RY + linear
-    CX) so the encoder has enough capacity to leave the single-layer expressivity plateau.
+    The order in which the weights are read must stay identical to
+    ``models.qae.QAEEncoder._evolve``, or the two engines will not agree. Each qubit
+    takes two consecutive weights, RY first and RZ second, and the final trash layer
+    starts after all the full layers.
 
-    n_layers is closed over (NOT a stringified annotation) so this stays compatible with the
-    no-``from __future__ import annotations`` rule that keeps Classiq's @qfunc dim inference working.
+    The depth is captured from this outer function rather than passed as a typed
+    argument, for the annotation reason given at the top of this file.
     """
     @qfunc
     def encoder_ansatz(exe_params: CArray[CReal], coded: QArray, trash: QArray) -> None:
@@ -88,10 +83,11 @@ def n_weights(n: int, m: int, n_layers: int) -> int:
     return n_layers * n * 2 + trash * 2
 
 
-# ─── Model builders (amplitudes baked, weights symbolic) ────────────────────────
+# Circuit builders. The window values are fixed into the circuit; the weights are not,
+# so changing the weights during training does not require synthesising it again.
 
 def build_loader_model(amps: list[float], n: int):
-    """Loader-only model -> single QNum readout (amplitude round-trip check)."""
+    """Build the loader on its own, to check a window survives the round trip."""
     def builder():
         @qfunc
         def main(state: Output[QNum[n]]) -> None:
@@ -104,10 +100,12 @@ def build_loader_model(amps: list[float], n: int):
 
 
 def build_swaptest_model(amps: list[float], n: int, m: int, bound: float, n_layers: int):
-    """Full QAE swap-test objective: loader + encoder + swap test vs fresh |0...0>.
+    """Build the full circuit: load the window, encode it, then run the swap test.
 
-    Registers: n data + (n-m) fresh reference + 1 test  ->  total 2n-m+1 qubits.
-    Used for the resource table and the shot-based robustness check.
+    The swap test compares the trash register against a fresh register of zeros. The
+    circuit needs n data qubits, another n-m for that reference, and one more to read
+    the result, so 2n-m+1 in total. Used for the resource table and the shot-based
+    check.
     """
     nw = n_weights(n, m, n_layers)
     trash_n = n - m
@@ -131,9 +129,11 @@ def build_swaptest_model(amps: list[float], n: int, m: int, bound: float, n_laye
 
 
 def build_ref_split_model(amps: list[float], n: int, m: int, bound: float, n_layers: int):
-    """loader + encoder, data split into coded_out/trash_out QNums (verification only).
+    """Build the loader and encoder, with the two registers read out separately.
 
-    Gives an unambiguous Classiq ground-truth P(trash=0) = sum |amp|^2 over trash_out==0.
+    Used only for verification. Reading the coded and trash registers apart leaves no
+    doubt about which qubits are which, so the probability that the trash reads zero
+    can be taken straight from Classiq and compared against the local engine.
     """
     nw = n_weights(n, m, n_layers)
     trash_n = n - m
@@ -152,7 +152,7 @@ def build_ref_split_model(amps: list[float], n: int, m: int, bound: float, n_lay
     return builder()
 
 
-# ─── Synthesis helpers ──────────────────────────────────────────────────────────
+# Synthesis helpers.
 
 def _statevector_prefs(num_shots: int = 1):
     return ExecutionPreferences(
@@ -183,15 +183,15 @@ def amps_hash(amps: list[float]) -> str:
     return hashlib.sha1(np.asarray(amps, dtype=np.float64).tobytes()).hexdigest()[:16]
 
 
-# ─── Resource-table cache (one synthesis per dataset/m/bound, resumable) ────────
+# The resource table. One synthesis per configuration, cached so it can be resumed.
 
 def resource_metrics(dataset: str, n: int, m: int, bound: float,
                      rep_amps: list[float], cache_dir: Path, n_layers: int) -> dict:
-    """Synthesise the swap-test circuit once for a representative window; cache metrics.
+    """Synthesise the circuit once for one window and record its size.
 
-    The amplitude-loader structure is data-independent (constant depth across windows,
-    confirmed by the probe), so a single synthesis characterises the whole config.
-    The cache key includes ``n_layers`` so a capacity change never reuses a stale circuit.
+    The circuit has the same shape whatever the window values, as the probe confirmed,
+    so one window describes the whole configuration. The cache name includes the depth,
+    so changing the depth never reuses an old circuit.
     """
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -222,11 +222,12 @@ def resource_metrics(dataset: str, n: int, m: int, bound: float,
     return out
 
 
-# ─── Shot-based swap-test robustness check (cloud; per-window synth cached) ─────
+# The shot-based check. This runs on the Classiq cloud, so each window's circuit is
+# cached and the whole stage can be stopped and restarted.
 
 def _qprog_cache(amps: list[float], n: int, m: int, bound: float, n_layers: int,
                  cache_dir: Path):
-    """Synthesise (and cache) the swap-test circuit for one window. Resumable."""
+    """Synthesise the circuit for one window, reusing a cached copy if there is one."""
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     fp = cache_dir / f"swaptest_m{m}_b{bound}_L{n_layers}_{amps_hash(amps)}.json"
@@ -253,11 +254,13 @@ def _fmt_dur(seconds: float) -> str:
 def swaptest_shot_scores(amps_arr: np.ndarray, weights: np.ndarray, n: int, m: int,
                          bound: float, n_layers: int, num_shots: int, cache_dir: Path,
                          scores_path: Path, progress=None) -> np.ndarray:
-    """S = 2*(1 - P(test=0)) from the 4096-shot swap test on Classiq `simulator`.
+    """Score each window by running the swap test on Classiq with a fixed shot count.
 
-    Fully resumable: per-window circuits are cached, and partial scores persist to
-    ``scores_path`` (NaN sentinels for not-yet-done windows). Prints a per-window line
-    with elapsed time and a running ETA so the long cloud stage is visibly alive.
+    This is the same score the local engine produces, but measured rather than
+    calculated, so it shows how much shot noise matters. It can be stopped and
+    restarted: the circuits are cached and the scores so far are written to disk, with
+    unfinished windows left blank. A line is printed per window with the elapsed time
+    and an estimate of the time remaining, because this stage is slow.
     """
     if progress is None:
         def progress(msg):  # flushed so it shows live and in redirected logs

@@ -1,38 +1,28 @@
-"""WP3 Step 1 — feasibility timing probe for the amplitude-encoding QAE.
+"""A timing probe, written to find out whether training on the Classiq cloud was
+feasible at all.
 
-WHY THIS EXISTS (plan docs/QAE_Implementation_Plan.md §8)
----------------------------------------------------------
-Amplitude encoding makes the state-preparation circuit **data-dependent**. In the
-Classiq Quantum Autoencoder notebook the data are loaded with *angle encoding*, so
-the window values are cheap *execution parameters* and the circuit is synthesised
-**once**. With amplitude encoding the window's values are baked into the gate
-structure by ``inplace_prepare_amplitudes``, so **every distinct window needs its own
-synthesis**. Execution is milliseconds; synthesis is suspected to dominate.
+Amplitude encoding builds the window's values into the circuit itself, so every
+different window needs its own build. The Classiq notebook uses angle encoding instead,
+where the values are passed in at run time and the circuit is built once. Running a
+circuit takes milliseconds, but building one was expected to take far longer.
 
-This probe builds the amplitude-encoding QAE for ONE dataset/config, then for ~10
-windows measures **synthesis time** and **execution time separately**, and prints the
-circuit depth and total qubit count. Those numbers decide:
-  * whether the locked 3,000 / 1,000 / 3,000 compute budget is feasible or must shrink;
-  * whether per-window circuits must be cached (synthesise once, reuse across epochs,
-    because the variational weights stay execution parameters).
+This probe builds the circuit for one dataset and configuration, times the build and
+the run separately over about ten windows, and prints the circuit depth and qubit
+count. Those numbers decided whether the planned number of training windows was
+affordable, and whether each window's circuit had to be cached and reused.
 
-It is a throwaway measurement tool — it builds nothing the trainer reuses. The real
-model builders live in ``src/models/qae.py`` (Step 2).
+It was not affordable, which is why training moved to the local engine in
+``src/models/qae.py``. This file builds nothing the trainer uses; it is kept as the
+evidence behind that decision.
 
-CITATION
---------
-The ``encoder_ansatz`` (RY rotations + linear-chain CX entanglers, ``trash.len`` layers,
-final RY on each trash qubit) and the swap-test objective are adapted verbatim from the
-Classiq "Quantum Autoencoder" notebook [14]
-(explore/algorithms/QML/quantum_autoencoder), itself based on Romero, Olson &
-Aspuru-Guzik, *Quantum Sci. Technol.* 2(4):045001, 2017 [16]. The ONLY change from the
-notebook is the data loader: amplitude encoding via ``inplace_prepare_amplitudes``
-instead of the notebook's ``angle_encoding``.
+Source. The ``encoder_ansatz`` below and the swap-test model are reproduced from the
+Classiq quantum autoencoder notebook [8], which follows Romero, Olson and Aspuru-Guzik
+[7]. The only change is the data loader, which uses amplitude encoding in place of the
+notebook's angle encoding. See ``APPENDIX_CODE_SOURCES.md``.
 
-Run (in the quantum-ae conda env):
-    conda run -n quantum-ae python src/qae_timing_probe.py
-    conda run -n quantum-ae python src/qae_timing_probe.py \
-        --dataset mitbih --coded-qubits 6 --bound 0.0 --n-windows 10
+Run it with:
+    python src/qae_timing_probe.py
+    python src/qae_timing_probe.py --dataset mitbih --coded-qubits 6 --n-windows 10
 """
 
 import argparse
@@ -76,25 +66,23 @@ SEED = 42
 ZERO_NORM_EPS = 1e-8  # below this L2 norm a window is treated as flatline/dropout
 
 
-# ─── Reproducibility ──────────────────────────────────────────────────────────
+# Reproducibility.
 
 def set_seed(seed: int = SEED) -> None:
-    """Seed numpy/random so the sampled windows and init weights are reproducible."""
+    """Fix the seed so the sampled windows and starting weights are always the same."""
     random.seed(seed)
     np.random.seed(seed)
 
 
-# ─── Amplitude preparation (the change from the notebook) ───────────────────────
+# Amplitude preparation. This is the one change from the notebook.
 
 def to_amplitudes(window: np.ndarray) -> tuple[list[float], bool]:
-    """L2-normalise one raw window to a valid amplitude vector (plan §1).
+    """Scale one raw window to a unit-norm amplitude vector.
 
-    ``inplace_prepare_amplitudes`` requires unit L2 norm. Flatline / dropout windows
-    have ``||x|| ≈ 0`` and would blow up under division, so they are mapped
-    deterministically to the **uniform** state (1/sqrt(N) per amplitude) and flagged —
-    never silently NaN.
-
-    Returns ``(amplitudes_list, was_zero_norm)``.
+    The Classiq loader will only accept a vector of unit norm. A flatline or dropout
+    window has a norm near zero and cannot be scaled, so it is mapped to the uniform
+    state and flagged rather than left as NaN. Returns the amplitudes and a flag
+    saying whether that happened.
     """
     x = np.asarray(window, dtype=np.float64)
     norm = float(np.linalg.norm(x))
@@ -107,7 +95,7 @@ def to_amplitudes(window: np.ndarray) -> tuple[list[float], bool]:
     return (a.tolist(), False)
 
 
-# ─── Encoder ansatz — adapted verbatim from the Classiq QAE notebook [14] ───────
+# The encoder ansatz, reproduced from the Classiq quantum autoencoder notebook [8].
 
 @qfunc
 def encoder_ansatz(
@@ -115,13 +103,14 @@ def encoder_ansatz(
     coded: QArray,
     trash: QArray,
 ) -> None:
-    """Variational encoder acting on num_qubits = trash.len + coded.len qubits.
+    """The notebook's encoder, acting on the coded and trash registers together.
 
-    Contains ``trash.len`` layers, each composed of RY gates and CX gates with linear
-    connectivity, followed by a final layer with one RY gate on each trash qubit.
-    Parameter count = num_qubits * trash.len + trash.len.
+    It repeats a block once per trash qubit. Each block applies an RY rotation to
+    every qubit and then entangles the qubits in a line. A final RY is applied to the
+    trash qubits only.
 
-    (Source: Classiq Quantum Autoencoder notebook [14]; Romero et al. [16].)
+    Reproduced from the Classiq quantum autoencoder notebook [8], which follows Romero,
+    Olson and Aspuru-Guzik [7]. See ``APPENDIX_CODE_SOURCES.md``.
     """
     num_qubits = trash.len + coded.len
     x = QArray()
@@ -138,25 +127,25 @@ def encoder_ansatz(
     repeat(trash.len, lambda i: RY(exe_params[(trash.len) * num_qubits + i], trash[i]))
 
 
-# ─── Model builders ─────────────────────────────────────────────────────────────
+# Circuit builders.
 
 def n_encoder_weights(coded_qubits: int, trash_qubits: int) -> int:
-    """Trainable-parameter count of the encoder ansatz = n*trash + trash."""
+    """Number of trainable angles in the notebook's encoder."""
     n = coded_qubits + trash_qubits
     return n * trash_qubits + trash_qubits
 
 
 def build_qae_main(amplitudes, coded_qubits: int, trash_qubits: int, bound: float):
-    """Build the swap-test QAE ``main`` qfunc for ONE window (amplitudes baked in).
+    """Build the swap-test circuit for one window.
 
-    Mirrors the notebook's primary swap-test model — n data qubits split into the
-    ``coded`` (m) and ``trash`` (n-m) registers, a fresh (n-m)-qubit zero reference,
-    and 1 test qubit — with the data loader swapped to amplitude encoding. The
-    variational weights ``w`` remain execution parameters (so weight changes during
-    training do NOT require re-synthesis; only a new window does).
+    This follows the notebook's model: the data qubits are split into a coded and a
+    trash register, a fresh register of zeros is added as the reference, and one more
+    qubit reads the swap test. Only the loader differs. The weights are passed in at
+    run time, so changing them during training does not require the circuit to be
+    built again; a new window does.
     """
     n_weights = n_encoder_weights(coded_qubits, trash_qubits)
-    amps = list(amplitudes)  # baked into the circuit as a compile-time constant
+    amps = list(amplitudes)  # fixed into the circuit when it is built
 
     @qfunc
     def main(
@@ -166,12 +155,12 @@ def build_qae_main(amplitudes, coded_qubits: int, trash_qubits: int, bound: floa
         test: Output[QBit],
     ) -> None:
         psi2 = QArray()
-        allocate(trash_qubits, psi2)        # fresh |0...0> reference register
+        allocate(trash_qubits, psi2)        # the reference register, all zeros
         allocate(coded)
         allocate(trash)
-        # --- amplitude encoding (replaces the notebook's angle_encoding) ---
+        # Amplitude encoding, in place of the notebook's angle encoding.
         inplace_prepare_amplitudes(amplitudes=amps, bound=bound, target=[coded, trash])
-        # --- variational encoder + swap-test objective (from the notebook) ---
+        # The encoder and swap test, both from the notebook.
         encoder_ansatz(exe_params=w, coded=coded, trash=trash)
         swap_test(state1=trash, state2=psi2, test=test)
         drop(psi2)
@@ -180,15 +169,14 @@ def build_qae_main(amplitudes, coded_qubits: int, trash_qubits: int, bound: floa
 
 
 def build_loader_only_main(amplitudes, n_qubits: int, bound: float):
-    """Build a loader-only ``main`` (no ansatz, no swap test) for the round-trip check."""
+    """Build the loader on its own, with no encoder and no swap test, for the check."""
     amps = list(amplitudes)
 
     @qfunc
     def main(state: Output[QNum[n_qubits]]) -> None:
-        # Load into a QArray (the loader's required target type), then read the register
-        # back as a QNum so ``state.state`` is the integer basis index that matches the
-        # amplitude ordering (amplitude i <-> basis state i), exactly as the Classiq
-        # state-preparation docs do.
+        # The loader needs a plain register to write into, but the result is easier to
+        # read back as a number, because then each reading is the position of the
+        # amplitude it came from. This is how the Classiq documentation does it.
         arr = QArray("arr")
         allocate(n_qubits, arr)
         inplace_prepare_amplitudes(amplitudes=amps, bound=bound, target=arr)
@@ -197,10 +185,10 @@ def build_loader_only_main(amplitudes, n_qubits: int, bound: float):
     return main
 
 
-# ─── Execution helpers ──────────────────────────────────────────────────────────
+# Execution helpers.
 
 def statevector_prefs(num_shots: int) -> ExecutionPreferences:
-    """Execution preferences pinned to the exact statevector simulator (plan §3)."""
+    """Run on the exact statevector simulator, so there is no shot noise."""
     return ExecutionPreferences(
         num_shots=num_shots,
         backend_preferences=ClassiqBackendPreferences(
@@ -210,10 +198,10 @@ def statevector_prefs(num_shots: int) -> ExecutionPreferences:
 
 
 def p_test_zero(result) -> tuple[float, str]:
-    """Probability the swap-test ``test`` qubit reads 0.
+    """Return the probability that the swap test reads zero.
 
-    Prefers the exact statevector marginal (no shot noise — the locked main-sweep
-    mode); falls back to shot counts if the statevector is unavailable.
+    This is taken from the exact statevector where the backend provides one, and
+    counted from the shots where it does not.
     """
     psv = getattr(result, "parsed_state_vector", None)
     if psv:
@@ -228,14 +216,14 @@ def p_test_zero(result) -> tuple[float, str]:
     return counts.get("0", 0) / total, "counts"
 
 
-# ─── Loader round-trip verification (plan §7) ───────────────────────────────────
+# Checking that the loader works before trusting anything built on it.
 
 def verify_loader_round_trip(window: np.ndarray, n_qubits: int) -> None:
-    """Encode one window exactly (bound=0), read the statevector back, report fidelity.
+    """Load one window, read the state back, and report how closely the two match.
 
-    Proves ``inplace_prepare_amplitudes`` reproduces ``x/||x||`` (global phase aside)
-    before any score is trusted. Fidelity is computed phase-invariantly as
-    ``|<a|out>|^2`` and should be ~1.0.
+    This confirms the Classiq loader really does put the scaled window into the
+    register. The comparison ignores overall phase, which carries no information, and
+    should come back at one.
     """
     amps, was_zero = to_amplitudes(window)
     target = np.asarray(amps, dtype=np.complex128)
@@ -253,14 +241,14 @@ def verify_loader_round_trip(window: np.ndarray, n_qubits: int) -> None:
     for s in psv:
         out[int(round(float(s.state["state"])))] = complex(s.amplitude)
 
-    overlap = np.vdot(target, out)            # <a|out>
-    fidelity = float(np.abs(overlap) ** 2)    # phase-invariant
+    overlap = np.vdot(target, out)
+    fidelity = float(np.abs(overlap) ** 2)    # squared, so overall phase drops out
     print(f"  [round-trip] zero-norm window? {was_zero}   "
           f"state fidelity |<a|out>|^2 = {fidelity:.6f}   "
           f"(1.0 == exact amplitude loading)")
 
 
-# ─── Probe ──────────────────────────────────────────────────────────────────────
+# The probe itself.
 
 def run_probe(dataset: str, coded_qubits: int, bound: float,
               n_windows: int, num_shots: int) -> None:
@@ -272,11 +260,11 @@ def run_probe(dataset: str, coded_qubits: int, bound: float,
     trash_qubits = n_qubits - coded_qubits
     if not (1 <= coded_qubits < n_qubits):
         raise ValueError(f"coded_qubits must be in [1, {n_qubits - 1}]")
-    total_qubits = 2 * n_qubits - coded_qubits + 1  # n data + (n-m) ref + 1 test
+    total_qubits = 2 * n_qubits - coded_qubits + 1  # data, plus reference, plus one
     n_weights = n_encoder_weights(coded_qubits, trash_qubits)
 
     print("=" * 74)
-    print("QAE amplitude-encoding timing probe (WP3 Step 1)")
+    print("QAE amplitude-encoding timing probe")
     print("=" * 74)
     print(f"dataset        : {dataset}  (vec_dim={vec_dim})")
     print(f"data qubits  n : {n_qubits}")
@@ -292,18 +280,18 @@ def run_probe(dataset: str, coded_qubits: int, bound: float,
 
     set_seed(SEED)
 
-    # Use the RAW (un-z-scored) windows — the QAE path (plan §1, data_utils raw=True).
+    # The quantum model reads the raw windows, not the standardised ones.
     windows, labels = load_split(dataset, "test", raw=True)
     take = min(n_windows, windows.shape[0])
     sample_windows = windows[:take]
     sample_labels = labels[:take]
 
-    # One-off correctness gate before trusting any score (plan §7).
+    # Check the loader once before trusting any score that depends on it.
     print("Loader round-trip verification (1 window, exact):")
     verify_loader_round_trip(sample_windows[0], n_qubits)
     print("-" * 74)
 
-    # Fixed seed-42 init weights — representative of training-time execution.
+    # Fixed starting weights, so the timings reflect a realistic training step.
     rng = np.random.default_rng(SEED)
     weights = rng.uniform(0.0, 2.0 * math.pi, size=n_weights).tolist()
 
@@ -339,7 +327,7 @@ def run_probe(dataset: str, coded_qubits: int, bound: float,
         t_exec = time.perf_counter() - t0
 
         p0, src = p_test_zero(result)
-        score = 2.0 * (1.0 - p0)  # S = 1 - fidelity = 2*(1 - P(test=0))
+        score = 2.0 * (1.0 - p0)  # the swap test reports fidelity in this form
 
         synth_times.append(t_synth)
         exec_times.append(t_exec)
@@ -371,34 +359,35 @@ def run_probe(dataset: str, coded_qubits: int, bound: float,
     print(f"  zero-norm windows       : {n_zero_norm}/{take}")
     print(f"  P(test=0) source        : {src}")
 
-    # ── Feasibility extrapolation for the locked 3k/1k/3k budget (plan §4, §8) ──
-    budget = 3000 + 1000 + 3000  # train + val + test windows
-    synth_once = sm * budget                 # synthesise each unique window ONCE (cached)
+    # Work out what the planned number of windows would cost at these timings.
+    budget = 3000 + 1000 + 3000  # training, validation and test windows
+    synth_once = sm * budget     # assuming each window is built once and then cached
     print("-" * 74)
     print("FEASIBILITY EXTRAPOLATION (per QAE config, single-process, this machine)")
     print(f"  unique windows in 3k/1k/3k budget : {budget}")
     print(f"  one-off synthesis (cache once)    : {synth_once:7.0f}s  "
           f"= {synth_once / 60:6.1f} min  = {synth_once / 3600:5.2f} h")
     for ep in (20, 50):
-        exec_budget = em * (3000 * ep + 1000 + 3000)  # train re-exec each epoch + one eval pass
+        # Training windows are run again every epoch; the rest are run once.
+        exec_budget = em * (3000 * ep + 1000 + 3000)
         total = synth_once + exec_budget
         print(f"  + execution @ {ep:>2} epochs (cached)   : "
               f"{exec_budget:7.0f}s exec  ->  total {total / 3600:5.2f} h")
-    print("  (If synthesis is NOT cached, multiply the synthesis term by #epochs — "
-          "the key reason caching is mandatory.)")
+    print("  (Without caching, the build time is paid once per epoch instead of once, "
+          "which is why caching is not optional.)")
     print("=" * 74)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="WP3 Step 1 amplitude-encoding QAE timing/feasibility probe."
+        description="Timing probe for the amplitude-encoding quantum autoencoder."
     )
     parser.add_argument("--dataset", default="mitbih", choices=list(DATASETS),
-                        help="which dataset geometry to probe (default: mitbih, n=8)")
+                        help="which dataset to probe (default: mitbih)")
     parser.add_argument("--coded-qubits", type=int, default=6,
-                        help="m = kept/coded qubits (default 6 -> MIT-BIH trash=2, total=11)")
+                        help="how many qubits to keep; the rest become trash (default 6)")
     parser.add_argument("--bound", type=float, default=0.0,
-                        help="amplitude-loader L2 error bound; 0.0 = exact/deepest (default)")
+                        help="how much error the loader may introduce; 0 is exact (default)")
     parser.add_argument("--n-windows", type=int, default=10,
                         help="number of windows to probe (default 10)")
     parser.add_argument("--num-shots", type=int, default=2048,

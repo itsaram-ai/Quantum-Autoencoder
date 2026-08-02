@@ -1,39 +1,27 @@
-"""Temporal Convolutional Autoencoder (TCN-AE) for window-level anomaly detection.
+"""Temporal convolutional autoencoder, one of the two classical baselines.
 
-A drop-in twin of the LSTM-AE: same `(B, T, C)` input/output contract and the same
-`forward(x) -> (reconstruction, latent)` signature, so it is scored by the shared
-`evaluate.py` with no change.
+It is built as a twin of the LSTM autoencoder, taking and returning data in the same
+shape, so the shared scoring code in ``evaluate.py`` runs on it unchanged. That is what
+makes the comparison between the two fair.
 
-Provenance / references
-------------------------
-- M. Thill, W. Konen, H. Wang, T. Bäck, "Temporal convolutional autoencoder for
-  unsupervised anomaly detection in time series," *Applied Soft Computing* 112,
-  107751, 2021 [18] — the headline method. The authors' original implementation is
-  Keras/TensorFlow; this is a **clean-room PyTorch port** of the AE structure
-  (encoder TCN -> temporal downsample -> conv bottleneck -> mirror decoder).
-- S. Bai, J. Z. Kolter, V. Koltun, "An Empirical Evaluation of Generic Convolutional
-  and Recurrent Networks for Sequence Modeling," arXiv:1803.01271, 2018 — canonical
-  TCN (dilated convolutions + residual `TemporalBlock`).
-- A. van den Oord et al., "WaveNet," arXiv:1609.03499, 2016 — dilated convolutions.
-- C. Lea et al., "Temporal Convolutional Networks for Action Segmentation," CVPR
-  2017 — encoder-decoder TCN.
+The encoder runs a stack of dilated convolutions over the window at full length, so
+every output can see the whole window. It then averages along time and uses a one-step
+convolution to squeeze the result down to ``latent_dim`` channels. The bottleneck
+therefore stays convolutional rather than becoming a single dense vector, which keeps
+the model insensitive to where in the window a feature appears. The decoder mirrors the
+encoder. ``latent_dim`` is the setting swept in the compression experiments.
 
-The `TemporalBlock` below is **adapted from https://github.com/locuslab/TCN**
-(MIT licence). Modified: made **non-causal** (symmetric 'same' padding; the causal
-left-pad + `Chomp1d` were removed) because we reconstruct whole windows rather than
-forecast — Thill's TCN-AE is likewise non-causal.
+The ``TemporalBlock`` class below is adapted from https://github.com/locuslab/TCN, which
+is under the MIT licence. It was made non-causal: the original pads only on the left and
+trims the excess so each output depends on the past alone, which suits forecasting. This
+project reconstructs whole windows instead, so the padding is symmetric and nothing is
+trimmed. Thill's autoencoder, the method followed here, is also non-causal. See
+``APPENDIX_CODE_SOURCES.md``.
 
-Design notes
-------------
-- Non-causal symmetric padding keeps the time length equal to T through every block.
-- The encoder runs the dilated stack at full resolution T (so the receptive field
-  covers the whole window — asserted at build time), then average-pools the time
-  axis and a 1x1 conv compresses to `latent_dim` channels. The bottleneck is
-  therefore `latent_dim x (T // pool)` values; this stays fully convolutional
-  (preserving the translation-equivariance that motivates trying a TCN on the
-  position-variant ECG channel) rather than using a dense latent.
-- `latent_dim` is the swept knob for RQ2; `code_size = latent_dim * (T // pool)` is
-  the total bottleneck size reported for comparison with the LSTM-AE.
+References. Thill, Konen, Wang and Bäck [5] for the autoencoder, reimplemented here in
+PyTorch because the authors' code is in Keras. Bai, Kolter and Koltun [34] for the
+temporal convolutional network and the residual block. Van den Oord et al. [35] for
+dilated convolutions, and Lea et al. [36] for the encoder-decoder form.
 """
 
 from __future__ import annotations
@@ -45,20 +33,21 @@ from torch.nn.utils.parametrizations import weight_norm
 
 
 class TemporalBlock(nn.Module):
-    """Residual dilated-conv block (non-causal).
+    """The building block of the network: two dilated convolutions and a shortcut.
 
-    Adapted from https://github.com/locuslab/TCN (MIT licence). Modified: symmetric
-    'same' padding instead of causal left-pad + Chomp1d, so the block is non-causal
-    and length-preserving for whole-window reconstruction.
+    Adapted from https://github.com/locuslab/TCN, which is under the MIT licence. The
+    change is that this version pads on both sides rather than only on the left, so
+    each output can see the whole window rather than only the past, and the window
+    keeps its length through the block. See ``APPENDIX_CODE_SOURCES.md``.
     """
 
     def __init__(self, n_in: int, n_out: int, kernel_size: int, dilation: int,
                  dropout: float) -> None:
         super().__init__()
         if (kernel_size - 1) % 2 != 0:
-            # odd kernel -> (k-1) even -> symmetric 'same' padding is exact
+            # An odd kernel is what lets the padding be equal on both sides.
             raise ValueError("kernel_size should be odd for symmetric padding")
-        pad = dilation * (kernel_size - 1) // 2  # 'same' length
+        pad = dilation * (kernel_size - 1) // 2  # keeps the length unchanged
 
         self.conv1 = weight_norm(
             nn.Conv1d(n_in, n_out, kernel_size, padding=pad, dilation=dilation))
@@ -68,7 +57,7 @@ class TemporalBlock(nn.Module):
             nn.Conv1d(n_out, n_out, kernel_size, padding=pad, dilation=dilation))
         self.relu2 = nn.ReLU()
         self.drop2 = nn.Dropout(dropout)
-        # 1x1 residual projection when channel counts differ
+        # The shortcut needs a step of its own only when the channel count changes.
         self.downsample = nn.Conv1d(n_in, n_out, 1) if n_in != n_out else None
         self.relu_out = nn.ReLU()
 
@@ -80,7 +69,7 @@ class TemporalBlock(nn.Module):
 
 
 class TemporalConvNet(nn.Module):
-    """Stack of `TemporalBlock`s with exponentially increasing dilation (2**i)."""
+    """A stack of blocks. Each one looks twice as far along the window as the last."""
 
     def __init__(self, n_in: int, channels: list[int], kernel_size: int,
                  dropout: float) -> None:
@@ -97,18 +86,18 @@ class TemporalConvNet(nn.Module):
 
 
 class TCNAutoencoder(nn.Module):
-    """Thill-style non-causal TCN autoencoder.
+    """The autoencoder, following Thill et al.
 
     Parameters
     ----------
-    input_size : int   number of channels C (MIT-BIH 2, MIMIC-IV 4)
-    seq_len    : int   window length T (MIT-BIH 128, MIMIC-IV 32)
-    channels   : int   conv width per temporal block
-    num_levels : int   number of blocks; dilations are 1,2,...,2**(num_levels-1)
-    kernel_size: int   odd kernel (default 3)
-    latent_dim : int   bottleneck channel count (RQ2 knob)
-    pool       : int   time-axis downsample factor (must divide seq_len)
-    dropout    : float
+    input_size : number of channels in a window, two for MIT-BIH and four for MIMIC-IV
+    seq_len    : length of a window, 128 for MIT-BIH and 32 for MIMIC-IV
+    channels   : width of each block
+    num_levels : how many blocks, which sets how far the network can see
+    kernel_size: convolution size, which must be odd
+    latent_dim : size of the bottleneck, and the setting swept in the experiments
+    pool       : how much the time axis is shortened; must divide the window length
+    dropout    : dropout rate
     """
 
     def __init__(self, input_size: int, seq_len: int, channels: int = 32,
@@ -124,52 +113,55 @@ class TCNAutoencoder(nn.Module):
         self.t_pooled = seq_len // pool
         self.code_size = latent_dim * self.t_pooled
 
-        # Receptive field of the dilated stack (2 conv layers per block).
+        # How far along the window the stack can see. Checked here rather than left
+        # to go wrong quietly, because a network that cannot see the whole window
+        # cannot reconstruct it.
         self.receptive_field = 1 + 2 * (kernel_size - 1) * sum(
             2 ** i for i in range(num_levels))
         assert self.receptive_field >= seq_len, (
-            f"receptive field {self.receptive_field} < window {seq_len}; "
-            f"increase num_levels or kernel_size — a TCN that cannot see the whole "
-            f"window cannot reconstruct it")
+            f"the network can see {self.receptive_field} steps but the window is "
+            f"{seq_len}; raise num_levels or kernel_size")
 
         enc_channels = [channels] * num_levels
         self.encoder_tcn = TemporalConvNet(input_size, enc_channels, kernel_size, dropout)
         self.pool_layer = nn.AvgPool1d(pool)
-        self.to_latent = nn.Conv1d(channels, latent_dim, kernel_size=1)   # bottleneck
+        self.to_latent = nn.Conv1d(channels, latent_dim, kernel_size=1)   # the bottleneck
 
         self.from_latent = nn.Conv1d(latent_dim, channels, kernel_size=1)
         self.decoder_tcn = TemporalConvNet(channels, [channels] * num_levels,
                                            kernel_size, dropout)
         self.output_conv = nn.Conv1d(channels, input_size, kernel_size=1)
 
-    # ── halves ───────────────────────────────────────────────────────────────
+    # The two halves.
     def encode(self, x: torch.Tensor) -> torch.Tensor:
-        """x: (B, C, T) -> latent z: (B, latent_dim, T//pool)."""
+        """Compress a batch of windows down to the bottleneck."""
         h = self.encoder_tcn(x)
         h = self.pool_layer(h)
         return self.to_latent(h)
 
     def decode(self, z: torch.Tensor) -> torch.Tensor:
-        """z: (B, latent_dim, T//pool) -> reconstruction (B, C, T)."""
+        """Rebuild a batch of windows from the bottleneck."""
         h = self.from_latent(z)
         h = F.interpolate(h, size=self.seq_len, mode="linear", align_corners=False)
         h = self.decoder_tcn(h)
         return self.output_conv(h)
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """x: (B, T, C) -> (reconstruction (B, T, C), latent z)."""
-        x = x.transpose(1, 2)                 # (B, C, T)
+        """Return the rebuilt windows and the bottleneck they came from."""
+        # The convolutions want channels before time, so swap the axes and swap back.
+        x = x.transpose(1, 2)
         z = self.encode(x)
-        recon = self.decode(z)                # (B, C, T)
-        return recon.transpose(1, 2), z       # (B, T, C)
+        recon = self.decode(z)
+        return recon.transpose(1, 2), z
 
     def count_parameters(self, trainable_only: bool = True) -> int:
         return sum(p.numel() for p in self.parameters()
                    if p.requires_grad or not trainable_only)
 
 
-# ── Self-test: RF assert + shapes + overfit a tiny batch on GPU ───────────────
-# Run:  conda run -n quantum-ae python src/models/tcn_ae.py
+# A self-test. It checks the shapes are right and that the model can learn a small
+# batch by heart, which catches most wiring mistakes.
+# Run:  python src/models/tcn_ae.py
 if __name__ == "__main__":
     import sys
     from pathlib import Path
