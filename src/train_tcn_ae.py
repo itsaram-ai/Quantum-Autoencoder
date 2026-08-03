@@ -1,14 +1,15 @@
-"""Train the TCN-AE baseline on one dataset, then evaluate it with the shared
-`evaluate.py`. This is a drop-in twin of `train_lstm_ae.py`: identical data path,
-normal-only filtering, seed, optimiser, early-stopping policy and evaluation — the
-ONLY differences are the model class (`TCNAutoencoder`) and its config fields.
+"""Train the temporal convolutional autoencoder and score it on the test split.
 
-Run (from project root):
-    conda run -n quantum-ae python src/train_tcn_ae.py --config src/config/tcn_ae_mitbih.yaml
-    conda run -n quantum-ae python src/train_tcn_ae.py --config src/config/tcn_ae_mimic4.yaml
+This is a twin of ``train_lstm_ae.py``. The data path, the filtering to normal
+windows, the seed, the optimiser, the early stopping rule and the evaluation are all
+the same. Only the model and its settings differ. That is deliberate: it means any
+difference in the results comes from the model rather than from how it was trained.
 
-Experiment overrides for the RQ2 latent sweep keep each run isolated via
-`--run-name` (outputs are `{run_name}_*`):
+    python src/train_tcn_ae.py --config src/config/tcn_ae_mitbih.yaml
+
+Settings can be overridden on the command line, and each run is given its own name
+so its output files stay apart from the others.
+
     ... --run-name tcn_ae_mimic4_l4 --latent-dim 4
 """
 
@@ -17,7 +18,8 @@ from __future__ import annotations
 import argparse
 import os
 
-# Must be set before the first CUDA call for deterministic cuBLAS GEMMs.
+# This has to be set before the first call to the graphics card, or the matrix
+# routines will not behave the same way twice.
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
 import json  # noqa: E402
@@ -46,10 +48,8 @@ from models.tcn_ae import TCNAutoencoder  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 
 
-# ─── Reproducibility (identical to train_lstm_ae.py) ─────────────────────────
-
 def set_seed(seed: int) -> None:
-    """Seed every RNG and request deterministic kernels (best effort)."""
+    """Fix every source of randomness and ask for repeatable behaviour."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -65,17 +65,15 @@ def resolve_device(spec: str) -> str:
     return spec
 
 
-# ─── Data (imported helpers — reused unchanged) ──────────────────────────────
-
 def load_sequences(dataset: str, split: str):
-    """Load a split as ``(seq (N,T,C) float32 tensor, labels (N,) int)``."""
+    """Load one split and hand it back as sequences the model can read."""
     w, lbl = load_split(dataset, split)               # normalised classical path
     seq = torch.from_numpy(windows_to_sequences(w, dataset))
     return seq, lbl.astype(np.int64)
 
 
 def filter_normal(seq: torch.Tensor, labels: np.ndarray, name: str) -> torch.Tensor:
-    """Keep only normal (label==0) windows; print pre/post counts."""
+    """Strip out the anomalous windows and report how many went."""
     mask = labels == 0
     kept = seq[torch.from_numpy(mask)]
     n_anom = int(np.sum(labels == 1))
@@ -84,10 +82,8 @@ def filter_normal(seq: torch.Tensor, labels: np.ndarray, name: str) -> torch.Ten
     return kept
 
 
-# ─── Config + overrides ──────────────────────────────────────────────────────
-
 def apply_overrides(cfg: dict, ov: dict) -> str:
-    """Apply CLI overrides in-place; return the resolved run_name."""
+    """Fold any command line settings into the config and work out the run name."""
     for key in ("channels", "num_levels", "kernel_size", "latent_dim", "pool", "dropout"):
         if ov.get(key) is not None:
             cfg["model"][key] = ov[key]
@@ -98,8 +94,6 @@ def apply_overrides(cfg: dict, ov: dict) -> str:
     model_name = cfg.get("model_name", "tcn_ae")
     return ov.get("run_name") or cfg.get("run_name") or f"{model_name}_{cfg['dataset']}"
 
-
-# ─── Training ─────────────────────────────────────────────────────────────────
 
 def train(config_path: str, overrides: dict | None = None) -> dict:
     with open(config_path) as fh:
@@ -121,13 +115,12 @@ def train(config_path: str, overrides: dict | None = None) -> dict:
     set_seed(seed)
     ds_geom = DATASETS[dataset]
 
-    # ── Load splits ──────────────────────────────────────────────────────────
     print("\nLoading data:")
     train_seq, train_lbl = load_sequences(dataset, "train")
     val_seq, val_lbl = load_sequences(dataset, "val")
     test_seq, test_lbl = load_sequences(dataset, "test")
 
-    # Normal-only training (the #1 correctness detail) — identical to LSTM-AE.
+    # Train on normal windows only, exactly as the other baseline does.
     print("\nNormal-only filtering (train + val-for-loss):")
     train_normal = filter_normal(train_seq, train_lbl, "train")
     val_normal = filter_normal(val_seq, val_lbl, "val  ")
@@ -139,7 +132,6 @@ def train(config_path: str, overrides: dict | None = None) -> dict:
         train_normal = train_normal[idx]
         print(f"  applied max_train_windows cap -> {train_normal.shape[0]:,} windows")
 
-    # ── Model ────────────────────────────────────────────────────────────────
     model = TCNAutoencoder(
         input_size=ds_geom["n_channels"],
         seq_len=ds_geom["win"],
@@ -156,7 +148,7 @@ def train(config_path: str, overrides: dict | None = None) -> dict:
           f"-> {n_params:,} params, RF={model.receptive_field}>=T={ds_geom['win']}, "
           f"code_size={model.code_size}")
 
-    # ── Optimiser / loss / loader (identical policy to LSTM-AE) ──────────────
+    # Optimiser, loss and batching, all matched to the other baseline.
     opt = torch.optim.Adam(model.parameters(), lr=tcfg["lr"])
     loss_fn = nn.MSELoss()
     loader_g = torch.Generator().manual_seed(seed)
@@ -181,7 +173,7 @@ def train(config_path: str, overrides: dict | None = None) -> dict:
     res_dir.mkdir(parents=True, exist_ok=True)
     ckpt_path = ckpt_dir / f"{run_name}.pt"
 
-    # ── Train loop with early stopping on normal-only val loss ───────────────
+    # The training loop. It stops early once the validation loss stops improving.
     print(f"\nTraining (max_epochs={max_epochs}, patience={patience}, "
           f"batch={tcfg['batch_size']}, lr={tcfg['lr']}):")
     history = {"train_loss": [], "val_loss": []}
@@ -259,7 +251,6 @@ def train(config_path: str, overrides: dict | None = None) -> dict:
     print(f"\nTrained {epoch} epochs in {runtime_s:.1f}s. "
           f"Best val {best_val:.6f} @ epoch {best_epoch}. Checkpoint: {ckpt_path}")
 
-    # ── Loss curve ───────────────────────────────────────────────────────────
     plt.figure(figsize=(7, 4))
     plt.plot(range(1, len(history["train_loss"]) + 1), history["train_loss"], label="train")
     plt.plot(range(1, len(history["val_loss"]) + 1), history["val_loss"], label="val (normal-only)")
@@ -269,7 +260,7 @@ def train(config_path: str, overrides: dict | None = None) -> dict:
     plt.savefig(res_dir / f"{run_name}_loss_curve.png", dpi=120)
     plt.close()
 
-    # ── Evaluate best checkpoint via the SHARED evaluator (UNCHANGED) ────────
+    # Reload the best epoch and score it through the shared evaluator.
     print("\nEvaluating best checkpoint (shared evaluate.py):")
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
     best_model = TCNAutoencoder(**ckpt["model_kwargs"]).to(device)

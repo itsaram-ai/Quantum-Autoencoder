@@ -1,3 +1,6 @@
+"""Check that the Classiq cloud is reachable, by synthesising one small circuit."""
+from importlib.metadata import version
+
 from classiq import qfunc, QBit, Output, allocate, H, create_model, synthesize
 
 @qfunc
@@ -6,4 +9,4 @@ def main(q: Output[QBit]):
     H(q)
 
 qprog = synthesize(create_model(main))
-print("OK — Classiq cloud backend reachable, SDK 1.17.0")
+print(f"OK — Classiq cloud backend reachable, SDK {version('classiq')}")

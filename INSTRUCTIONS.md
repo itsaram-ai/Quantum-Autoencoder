@@ -158,7 +158,7 @@ minutes per run on an NVIDIA RTX 5070 Ti laptop GPU, 4.93 hours for all 17.
 ### The quantum autoencoder
 
 ```bash
-python scripts/run_score_mode_comparison.py
+python scripts/run_score_mode_comparison.py --no-report
 ```
 
 This is the entry point that produced the reported quantum runs. It trains both scoring
@@ -167,8 +167,9 @@ names that appear in `master_results.csv`. It never contacts the Classiq cloud, 
 resumable, so a run whose history file already exists is skipped and it is safe to
 interrupt. 14 runs, 5.59 hours on the same GPU.
 
-`--dataset` limits it to one dataset, `--force` redoes completed runs and `--report-only`
-rebuilds the summary without training.
+`--dataset` limits it to one dataset and `--force` redoes completed runs. Without
+`--no-report` it also writes a summary table to `docs/summaries/`, and `--report-only`
+rebuilds that summary without training.
 
 To train one configuration on its own:
 
@@ -192,13 +193,13 @@ names them under an older convention and would add a parallel set of rows to
 ### Selecting the best configuration
 
 ```bash
-python scripts/select_best_qae.py
+python scripts/select_best_qae.py --no-report
 ```
 
 Reads the saved runs and checkpoints and retrains nothing. It picks the compression point
 on validation only, never on test, re-scoring each checkpoint where the validation split
-has anomalies to score against. Writes `results/best_qae_selection.json`. Seconds to a few
-minutes.
+has anomalies to score against. Writes `results/best_qae_selection.json`, and without
+`--no-report` a summary table to `docs/summaries/` as well. Seconds to a few minutes.
 
 ### Total
 
@@ -300,24 +301,48 @@ rather than results and there is no script to regenerate them.
 Three things need a Classiq account and network access. None is on the training path and
 no reported score depends on any of them.
 
+**A note on the SDK version.** The reported results were produced with `classiq 1.17.0`,
+but Classiq have since withdrawn support for it, so that version no longer connects. The
+environment files therefore ask for `classiq>=1.23.0`, which does. If you are working from
+an older environment and see
+`ClassiqAPIError: You are using an unsupported version of Classiq SDK`, upgrade with
+`pip install -U classiq`. The version check runs before authentication, so it is not a
+credentials problem and a valid account will not get past it.
+
 ```bash
 python smoke_test.py
 ```
 
 ```bash
-python scripts/run_qae_all.py --dataset all --skip-shotcheck
+python src/verify_qae.py --coded-qubits 5 --n-layers 3
 ```
 
 ```bash
-python scripts/shotcheck_canonical.py
+python scripts/shotcheck_canonical.py --subset 5
 ```
 
-`smoke_test.py` synthesises one small circuit to confirm the connection.
-`run_qae_all.py --skip-shotcheck` writes `results/qae_resource_table.csv`, the circuit
-depth and width figures. `shotcheck_canonical.py` re-scores the selected configurations by
-sampling rather than by exact calculation, which is what shows the results survive
-measurement; it takes about 1.5 hours per dataset and is resumable. The saved output of
-all three is already in `results/`.
+`smoke_test.py` synthesises one small circuit and prints the installed SDK version.
+`verify_qae.py` cross-checks the local statevector engine against Classiq's simulator on
+three windows, in about 90 seconds. `shotcheck_canonical.py` re-scores a configuration by
+sampling rather than exact calculation, which is what shows the results survive
+measurement; the full 200-window run takes about 1.5 hours per dataset and is resumable,
+and `--subset N` writes to a separate filename so it cannot overwrite the reported output.
+
+`scripts/run_qae_all.py --skip-shotcheck` also regenerates `results/qae_resource_table.csv`,
+but do not reach for it casually: the flag skips only the shot check, and the script
+retrains the whole sweep under legacy run names first. That is hours of work and it appends
+rows to `master_results.csv` that do not correspond to anything reported.
+
+### Checked on a newer SDK
+
+Tested on 3 August 2026 with `classiq 1.23.0`, and everything works. `src/verify_qae.py`
+passes at both reported configurations, so the local engine still matches Classiq's
+simulator exactly.
+
+Two small things to expect. The synthesised circuit depth comes out at 553 rather than the
+552 recorded in `results/qae_resource_table.csv`, because Classiq's amplitude loader
+changed between versions; the circuit width and gate count are unchanged. And a couple of
+calls now print deprecation warnings while still returning the right values.
 
 ---
 

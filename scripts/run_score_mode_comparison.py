@@ -1,23 +1,21 @@
-"""Point 2 — swap-test (trash) vs reconstruction scoring comparison (RESUMABLE).
+"""Train the reported quantum runs, in both scoring modes.
 
-Runs BOTH QAE score modes at the canonical depth ``n_layers=3`` across each dataset's
-compression sweep, then rebuilds the master table and writes the comparison report.
-No new model code — this only *uses* the existing ``--score-mode {trash,reconstruction}``
-(``src/models/qae.py``). Engine exactness vs Classiq was already verified bit-identical
-(Step-1, L1 & L4), so every run here is OFFLINE: ``verify=False, resource=False``.
+There are two ways to score a window with this model. One reads the trash register
+directly. The other encodes the window, discards the trash, decodes again and
+compares the result against the input. This script trains both, at the reported
+circuit depth, across each dataset's compression sweep, so the two can be compared
+fairly.
 
-Run (in the quantum-ae conda env):
-    conda run -n quantum-ae python scripts/run_score_mode_comparison.py
-    conda run -n quantum-ae python scripts/run_score_mode_comparison.py --dataset mimic4
-    conda run -n quantum-ae python scripts/run_score_mode_comparison.py --report-only
+It adds no new model code; both modes already exist in ``models/qae.py``. Every run
+here is offline, because the local engine has already been checked against Classiq.
 
-Resumability: a finished run is detected by its ``{run}_history.json`` and skipped, so
-the batch is safe to Ctrl-C / re-run. Seed 42, full splits, ``n_seeds`` and threshold
-rules exactly as the configs specify (no subsampling — same train/val/test as baselines).
+The full splits are used, with the seed and settings the config files specify, so
+these runs are directly comparable with the classical baselines. Each mode gets its
+own run name, so neither can overwrite the other.
 
-Run-name scheme (never overwrites an existing run with a different mode):
-  * trash mode       -> ``qae_{ds}_m{m}_L3``       (matches the existing canonical names)
-  * reconstruction   -> ``qae_{ds}_m{m}_L3_recon``
+It can be stopped and restarted. A run that has already finished is skipped.
+
+    python scripts/run_score_mode_comparison.py --no-report
 """
 
 from __future__ import annotations
@@ -36,9 +34,9 @@ from train_qae import train                                         # noqa: E402
 
 CANONICAL_N_LAYERS = 3
 RESULTS_DIR = ROOT / "results"
-REPORT_PATH = ROOT / "docs" / "report_drafts" / "Swaptest_vs_Reconstruction_Report.md"
+REPORT_PATH = ROOT / "docs" / "summaries" / "swaptest_vs_reconstruction.md"
 
-# (config path, dataset key, m_sweep) — m_sweep matches the YAML configs.
+# The sweep points, matching the config files.
 DATASETS = [
     ("src/config/qae_mitbih.yaml", "mitbih", [5, 6, 7]),
     ("src/config/qae_mimic4.yaml", "mimic4", [3, 4, 5, 6]),
@@ -56,8 +54,6 @@ def _fmt_dur(seconds: float) -> str:
     mnt, sec = divmod(rem, 60)
     return f"{h:d}h{mnt:02d}m{sec:02d}s" if h else f"{mnt:d}m{sec:02d}s"
 
-
-# ─── Stage 1: run the grid (resumable) ───────────────────────────────────────
 
 def run_grid(only_dataset: str, force: bool) -> None:
     datasets = [d for d in DATASETS if only_dataset in ("all", d[1])]
@@ -95,10 +91,8 @@ def run_grid(only_dataset: str, force: bool) -> None:
         print(f"\nGrid complete in {_fmt_dur(time.perf_counter() - t0)}.")
 
 
-# ─── Stage 2: report ─────────────────────────────────────────────────────────
-
 def _load_cell(dataset: str, m: int, suffix: str) -> dict | None:
-    """Load one cell's TEST metrics (accuracy backfilled from confusion if absent)."""
+    """Load one run's test metrics from disk."""
     rn = run_name_for(dataset, m, suffix)
     mp = RESULTS_DIR / f"{rn}_metrics.json"
     if not mp.exists():
@@ -109,17 +103,16 @@ def _load_cell(dataset: str, m: int, suffix: str) -> dict | None:
     return metrics
 
 
-NEAR_CHANCE = 0.55  # an operating point below this is not usefully detecting anything
+NEAR_CHANCE = 0.55  # below this a model is not really detecting anything
 
 
 def _finding(cells: list[dict]) -> str:
-    """Honest per-dataset narrative anchored on the USABLE operating point.
+    """Summarise which scoring mode wins, judged at the point where either works.
 
-    Averaging ROC-AUC across the whole m-sweep is misleading: at the tighter
-    bottlenecks the QAE over-compresses and BOTH modes collapse below chance (the
-    over-compression cliff), so those points carry no signal and their trash-vs-recon
-    differences are noise. We therefore report the winner at the best operating point
-    (highest single-mode AUC in the sweep) and separately flag any collapsed configs.
+    Averaging across the whole sweep would mislead. At the tighter bottlenecks the
+    model over compresses and both modes fall to chance, so the difference between
+    them there is noise rather than evidence. The comparison is therefore made at the
+    best operating point, and the collapsed settings are flagged separately.
     """
     pairs = [(c["m"], c["trash"], c["recon"]) for c in cells
              if c["trash"] and c["recon"]]
@@ -163,39 +156,18 @@ def write_report(only_dataset: str) -> None:
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
     datasets = [d for d in DATASETS if only_dataset in ("all", d[1])]
     lines = [
-        "# Swap-test vs Reconstruction Scoring — QAE Anomaly Detection",
+        "# QAE score modes: swap test against reconstruction",
         "",
-        "Auto-generated by `scripts/run_score_mode_comparison.py` (no retraining when",
-        "rerun; reads each run's saved `{run}_metrics.json`).",
+        "Auto-generated by `scripts/run_score_mode_comparison.py`. Reads each run's saved",
+        "`{run}_metrics.json`; nothing is retrained.",
         "",
-        "## Motivation",
-        "",
-        "Frehner & Stockinger evaluate a quantum autoencoder with **two** anomaly scores:",
-        "a **reconstruction-error** score (encode → reset trash → decode, compare to the",
-        "input) and a **swap-test latent** score (how far the trash register is driven to",
-        "|0…0>). We test which detects ICU physiological anomalies better. Both already",
-        "exist in this codebase via `QAEEncoder(score_mode=...)`:",
-        "",
-        "- `trash` — `S = 1 − P(trash = |0…0>)`, the swap-test latent score computed",
-        "  exactly from the statevector (no ancilla; verified bit-identical to Classiq's",
-        "  swap test).",
-        "- `reconstruction` — `S = 1 − |⟨input|decoded⟩|²` after resetting the trash register.",
-        "",
-        "## Setup",
-        "",
-        f"- Canonical encoder depth `n_layers = {CANONICAL_N_LAYERS}` (fixed a priori).",
-        "- Compression sweep `m`: MIT-BIH {5, 6, 7}, MIMIC-IV {3, 4, 5, 6}.",
-        "- Seed 42, `n_seeds = 5` restarts (best normal-only val score kept), **full splits**",
-        "  (identical train/val/test to the LSTM/TCN baselines).",
-        "- Threshold chosen on **validation only**: MIT-BIH `max_f1` (val has anomalies),",
-        "  MIMIC-IV `percentile@95` (val is anomaly-free). Test metrics reported at that",
-        "  threshold via the shared `evaluate.py` (the single scoring path for all models).",
+        f"Encoder depth `n_layers = {CANONICAL_N_LAYERS}`, seed 42, 5 restarts, full splits.",
+        "Threshold chosen on validation only.",
         "",
         "## Results (test set)",
         "",
     ]
 
-    dataset_cells = {}
     for cfg_path, ds, m_sweep in datasets:
         rows = []
         cells = []
@@ -215,7 +187,6 @@ def write_report(only_dataset: str) -> None:
             rows.append(
                 f"| {m} | {t_auc} | {r_auc} | {t_f1} | {r_f1} | {t_acc} | {r_acc} |"
             )
-        dataset_cells[ds] = cells
         lines += [
             f"### {ds}",
             "",
@@ -229,46 +200,25 @@ def write_report(only_dataset: str) -> None:
             "",
         ]
 
-    # Caveat + paper tie-in.
-    lines += [
-        "## Interpretation",
-        "",
-        "**MIMIC-IV — modest, near-tied detection (after the raw-array fix).** The MIMIC-IV",
-        "test anomalies are injected as scale-based distortions (flatline, spikes, clipping,",
-        "amplitude bursts, baseline drift). After the raw-test-array fix (the QAE's inputs now",
-        "carry the same injected anomalies as the classical models), both score modes detect",
-        "them **modestly above chance** (ROC-AUC ~ 0.54-0.56) and are **near-tied** (gap",
-        "<= 0.005), so there is no meaningful winner between the two scores. The residual gap",
-        "to the classical baselines (~0.71) is a tested effect: amplitude encoding",
-        "**L2-normalises every window globally**, masking single-channel scale anomalies.",
-        "MIT-BIH carries shape/morphology anomalies that survive normalisation, so it remains",
-        "the dataset where a clearer difference between the two scores appears.",
-        "",
-        "**Relation to the paper.** As in Frehner & Stockinger, we find the two QAE scores",
-        "are not interchangeable: the swap-test latent score and the reconstruction-error",
-        "score rank anomalies differently, and the better choice depends on whether the",
-        "anomaly signal survives amplitude-encoding normalisation.",
-        "",
-    ]
-
     REPORT_PATH.write_text("\n".join(lines), encoding="utf-8")
     print(f"Wrote {REPORT_PATH.relative_to(ROOT)}")
 
 
-# ─── Main ─────────────────────────────────────────────────────────────────────
-
+# Main
 def main() -> None:
     ap = argparse.ArgumentParser(description="QAE swap-test vs reconstruction comparison.")
     ap.add_argument("--dataset", choices=["mitbih", "mimic4", "all"], default="all")
     ap.add_argument("--force", action="store_true", help="redo completed runs")
     ap.add_argument("--report-only", action="store_true",
                     help="skip training; just rebuild the table + report from results/")
+    ap.add_argument("--no-report", action="store_true", help="skip writing the summary")
     args = ap.parse_args()
 
     if not args.report_only:
         run_grid(args.dataset, args.force)
         rebuild_master_table(RESULTS_DIR)
-    write_report(args.dataset)
+    if not args.no_report:
+        write_report(args.dataset)
 
 
 if __name__ == "__main__":

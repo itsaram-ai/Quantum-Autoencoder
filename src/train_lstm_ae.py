@@ -1,25 +1,26 @@
-"""Train the LSTM-AE baseline on one dataset (plan section 4), then evaluate it
-with the shared ``evaluate.py`` (plan section 5).
+"""Train the LSTM autoencoder on one dataset and score it on the test split.
 
-Run (from project root):
-    conda run -n quantum-ae python src/train_lstm_ae.py --config src/config/lstm_ae_mitbih.yaml
-    conda run -n quantum-ae python src/train_lstm_ae.py --config src/config/lstm_ae_mimic4.yaml
+Training and evaluation happen in one command. The scoring is done by the shared
+module in ``evaluate.py``, the same one the other two models use.
 
-Experiment overrides (used for tuning and the RQ2 latent sweep) keep every run
-isolated via ``--run-name`` (output files are ``{run_name}_*``) and let any key
-hyperparameter be changed without editing the YAML:
+    python src/train_lstm_ae.py --config src/config/lstm_ae_mitbih.yaml
+
+The settings come from the configuration file, and any of them can be overridden on
+the command line without editing it. Giving each run its own name keeps its output
+files apart from every other run, which is how the sweeps are done.
+
     ... --run-name lstm_ae_mimic4_h128 --hidden-size 128 --latent-dim 16 --num-layers 2
 
-Key correctness details enforced here:
-  * TRAIN ON NORMAL ONLY — MIT-BIH train is 39.2% anomaly and is filtered to
-    label==0 before training (pre/post counts printed). Early stopping uses the
-    NORMAL-ONLY validation reconstruction loss. Threshold selection (in
-    evaluate.py) uses the FULL labelled validation set.
-  * Seed 42 everywhere + best-effort CUDA determinism so results are reproducible.
-  * Logs parameter count and wall-clock training time for the resource table.
+Two details matter more than the rest. The model is trained on normal windows only,
+which means the anomalous windows are stripped out first. MIT-BIH training data is
+39.2 per cent anomalous, so this is not a formality. Early stopping also watches the
+normal windows only, because the model is supposed to be judged on how well it
+rebuilds what it was taught. The decision threshold is chosen later, in
+``evaluate.py``, using the full labelled validation split.
 
-The two datasets are trained completely independently — nothing is shared across
-MIT-BIH and MIMIC-IV except the code path.
+Everything is seeded, and deterministic behaviour is requested where the underlying
+library offers it. The two datasets are trained entirely separately and share
+nothing but this code.
 """
 
 from __future__ import annotations
@@ -27,7 +28,8 @@ from __future__ import annotations
 import argparse
 import os
 
-# Must be set before the first CUDA call for deterministic cuBLAS GEMMs.
+# This has to be set before the first call to the graphics card, or the matrix
+# routines will not behave the same way twice.
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
 import json  # noqa: E402
@@ -56,18 +58,17 @@ from models.lstm_ae import LSTMAutoencoder  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 
 
-# ─── Reproducibility ────────────────────────────────────────────────────────
-
 def set_seed(seed: int) -> None:
-    """Seed every RNG and request deterministic kernels (best effort)."""
+    """Fix every source of randomness and ask for repeatable behaviour."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
-    # warn_only: cuDNN LSTM has no fully-deterministic backward on some versions;
-    # we verify reproducibility empirically rather than hard-failing here.
+    # The recurrent backward pass has no fully repeatable implementation in every
+    # version of the underlying library, so this warns instead of failing. Whether
+    # runs actually repeat is checked by running them, not assumed from this flag.
     torch.use_deterministic_algorithms(True, warn_only=True)
 
 
@@ -77,17 +78,15 @@ def resolve_device(spec: str) -> str:
     return spec
 
 
-# ─── Data ───────────────────────────────────────────────────────────────────
-
 def load_sequences(dataset: str, split: str):
-    """Load a split as ``(seq (N,T,C) float32 tensor, labels (N,) int)``."""
+    """Load one split and hand it back as sequences the model can read."""
     w, lbl = load_split(dataset, split)               # normalised classical path
     seq = torch.from_numpy(windows_to_sequences(w, dataset))
     return seq, lbl.astype(np.int64)
 
 
 def filter_normal(seq: torch.Tensor, labels: np.ndarray, name: str) -> torch.Tensor:
-    """Keep only normal (label==0) windows; print pre/post counts."""
+    """Strip out the anomalous windows and report how many went."""
     mask = labels == 0
     kept = seq[torch.from_numpy(mask)]
     n_anom = int(np.sum(labels == 1))
@@ -96,10 +95,8 @@ def filter_normal(seq: torch.Tensor, labels: np.ndarray, name: str) -> torch.Ten
     return kept
 
 
-# ─── Config + overrides ─────────────────────────────────────────────────────
-
 def apply_overrides(cfg: dict, ov: dict) -> str:
-    """Apply CLI overrides in-place; return the resolved run_name."""
+    """Fold any command line settings into the config and work out the run name."""
     if ov.get("hidden_size") is not None:
         cfg["model"]["hidden_size"] = ov["hidden_size"]
     if ov.get("num_layers") is not None:
@@ -115,8 +112,6 @@ def apply_overrides(cfg: dict, ov: dict) -> str:
     model_name = cfg.get("model_name", "lstm_ae")
     return ov.get("run_name") or cfg.get("run_name") or f"{model_name}_{cfg['dataset']}"
 
-
-# ─── Training ───────────────────────────────────────────────────────────────
 
 def train(config_path: str, overrides: dict | None = None) -> dict:
     with open(config_path) as fh:
@@ -138,18 +133,17 @@ def train(config_path: str, overrides: dict | None = None) -> dict:
     set_seed(seed)
     ds_geom = DATASETS[dataset]
 
-    # ── Load splits ──────────────────────────────────────────────────────────
     print("\nLoading data:")
     train_seq, train_lbl = load_sequences(dataset, "train")
     val_seq, val_lbl = load_sequences(dataset, "val")
     test_seq, test_lbl = load_sequences(dataset, "test")
 
-    # Normal-only training (the #1 correctness detail).
+    # Train on normal windows only. This is the most important line in the file.
     print("\nNormal-only filtering (train + val-for-loss):")
     train_normal = filter_normal(train_seq, train_lbl, "train")
     val_normal = filter_normal(val_seq, val_lbl, "val  ")
 
-    # Optional documented subsample cap (unused on GPU; null in configs).
+    # An optional cap on training size. Unused here, but kept for slower machines.
     cap = tcfg.get("max_train_windows")
     if cap is not None and train_normal.shape[0] > cap:
         g = torch.Generator().manual_seed(seed)
@@ -157,7 +151,6 @@ def train(config_path: str, overrides: dict | None = None) -> dict:
         train_normal = train_normal[idx]
         print(f"  applied max_train_windows cap -> {train_normal.shape[0]:,} windows")
 
-    # ── Model ────────────────────────────────────────────────────────────────
     model = LSTMAutoencoder(
         input_size=ds_geom["n_channels"],
         seq_len=ds_geom["win"],
@@ -172,7 +165,6 @@ def train(config_path: str, overrides: dict | None = None) -> dict:
           f"latent={mcfg['latent_dim']} dropout={mcfg['dropout']} "
           f"reverse={mcfg['decode_reverse']} -> {n_params:,} trainable params")
 
-    # ── Optimiser / loss / loader ────────────────────────────────────────────
     opt = torch.optim.Adam(model.parameters(), lr=tcfg["lr"])
     loss_fn = nn.MSELoss()
     loader_g = torch.Generator().manual_seed(seed)
@@ -197,7 +189,7 @@ def train(config_path: str, overrides: dict | None = None) -> dict:
     res_dir.mkdir(parents=True, exist_ok=True)
     ckpt_path = ckpt_dir / f"{run_name}.pt"
 
-    # ── Train loop with early stopping on normal-only val loss ───────────────
+    # The training loop. It stops early once the validation loss stops improving.
     print(f"\nTraining (max_epochs={max_epochs}, patience={patience}, "
           f"batch={tcfg['batch_size']}, lr={tcfg['lr']}):")
     history = {"train_loss": [], "val_loss": []}
@@ -222,7 +214,7 @@ def train(config_path: str, overrides: dict | None = None) -> dict:
             n_seen += xb.shape[0]
         train_loss = running / n_seen
 
-        # Normal-only validation loss (batched, no grad).
+        # Validation loss on normal windows only, which is what early stopping watches.
         model.eval()
         with torch.no_grad():
             vl, vn = 0.0, 0
@@ -275,7 +267,6 @@ def train(config_path: str, overrides: dict | None = None) -> dict:
     print(f"\nTrained {epoch} epochs in {runtime_s:.1f}s. "
           f"Best val {best_val:.6f} @ epoch {best_epoch}. Checkpoint: {ckpt_path}")
 
-    # ── Loss curve ───────────────────────────────────────────────────────────
     plt.figure(figsize=(7, 4))
     plt.plot(range(1, len(history["train_loss"]) + 1), history["train_loss"], label="train")
     plt.plot(range(1, len(history["val_loss"]) + 1), history["val_loss"], label="val (normal-only)")
@@ -285,7 +276,7 @@ def train(config_path: str, overrides: dict | None = None) -> dict:
     plt.savefig(res_dir / f"{run_name}_loss_curve.png", dpi=120)
     plt.close()
 
-    # ── Evaluate best checkpoint via the SHARED evaluator ────────────────────
+    # Reload the best epoch and score it through the shared evaluator.
     print("\nEvaluating best checkpoint (shared evaluate.py):")
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
     best_model = LSTMAutoencoder(**ckpt["model_kwargs"]).to(device)
@@ -304,7 +295,7 @@ def train(config_path: str, overrides: dict | None = None) -> dict:
         title=f"{run_name} — test scores (AUC={result['metrics']['roc_auc']:.3f})",
     )
 
-    # Persist training history alongside the eval metrics.
+    # Save how training went, next to the metrics it produced.
     with open(res_dir / f"{run_name}_history.json", "w") as fh:
         json.dump(
             {
@@ -323,7 +314,7 @@ def train(config_path: str, overrides: dict | None = None) -> dict:
             indent=2,
         )
 
-    # Rebuild the master results table from all per-run JSONs (dedup, consistent).
+    # Rebuild the results table from every run on disk, so it stays consistent.
     rebuild_master_table(res_dir)
 
     print("\n" + "-" * 74)

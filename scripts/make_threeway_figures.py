@@ -1,7 +1,10 @@
-"""Generate the figures for the three-way benchmark comparison chapter.
+"""Draw the figures that compare all three models against each other.
 
-All inputs are existing result files; nothing is retrained. Figures -> results/ (300 dpi).
-Run: python scripts/make_threeway_figures.py
+Everything is read from saved results and nothing is retrained. The per anomaly type
+panel also needs the MIMIC-IV test labels, which is why that one file is kept in the
+archive alongside the code.
+
+    python scripts/make_threeway_figures.py
 """
 from __future__ import annotations
 import csv
