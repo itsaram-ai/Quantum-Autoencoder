@@ -18,6 +18,14 @@ and Aspuru-Guzik [7]: the notebook uses RY alone, entangles in a line rather tha
 ring, and ties the depth to the number of trash qubits. The other change is the
 loader, which uses amplitude encoding in place of angle encoding.
 
+The gates are applied with the standard qubit-wise update: the statevector is reshaped
+so the target qubit sits on its own axis, the 2x2 gate matrix is contracted against
+that axis, and CX, being a permutation of the computational basis, becomes a
+precomputed index gather. The same technique is used by TorchQuantum (Wang et al.,
+HPCA 2022) and PennyLane's ``default.qubit`` device, and is taught step by step in
+McGuffin, Robert and Ikeda, arXiv:2506.08142. Those sources informed the technique
+only; no code from them is copied here. See ``APPENDIX_CODE_SOURCES.md``.
+
 The anomaly score is ``S = 1 - F``, where F is the fidelity between the trash register
 and the all-zero state. Training pushes the trash towards zero on normal data, so on a
 statevector ``F = P(trash = 0)`` exactly. This is the same number the swap test returns
@@ -119,7 +127,8 @@ class QAEEncoder(nn.Module):
         for k, (c, t) in enumerate(self._cx_pairs):
             self.register_buffer(f"_cxp_{k}", self._cx_perm(c, t), persistent=False)
 
-    # The individual gates.
+    # The individual gates, each applied with the qubit-wise update described in the
+    # module docstring.
     def _cx_perm(self, c: int, t: int) -> torch.Tensor:
         idx = np.arange(self.dim)
         flip = ((idx >> c) & 1).astype(bool)
