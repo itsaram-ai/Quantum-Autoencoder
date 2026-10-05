@@ -1,0 +1,100 @@
+{
+  "run_name": "throwaway",
+  "config": {
+    "dataset": "mitbih",
+    "model_name": "qae",
+    "seed": 42,
+    "device": "auto",
+    "model": {
+      "coded_qubits": 5,
+      "latent_dim": 5
+    },
+    "qae": {
+      "bound": 0.0,
+      "precision": "float32",
+      "n_layers": 3,
+      "n_seeds": 1,
+      "score_mode": "trash",
+      "m_sweep": [
+        5,
+        6,
+        7
+      ],
+      "num_shots": 4096,
+      "shot_check_subset": 200,
+      "shot_check_backend": "simulator"
+    },
+    "train": {
+      "lr": 0.1,
+      "max_epochs": 1,
+      "patience": 12,
+      "batch_size": 1024
+    },
+    "data": {
+      "n_train": 200,
+      "n_val": 200,
+      "n_test": 200
+    },
+    "eval": {
+      "threshold_rule": "max_f1",
+      "percentile": 95
+    },
+    "paths": {
+      "checkpoint_dir": "checkpoints",
+      "results_dir": "results",
+      "cache_dir": "cache/qae_synth"
+    }
+  },
+  "n_params": 54,
+  "n_qubits": 8,
+  "trash_qubits": 3,
+  "total_qubits": 12,
+  "n_layers": 3,
+  "score_mode": "trash",
+  "circuit_depth": 553,
+  "bound": 0.0,
+  "backend": "local_statevector",
+  "train_runtime_s": 0.06910500000049069,
+  "epochs_run": 1,
+  "best_epoch": 1,
+  "best_seed": 42,
+  "best_val_loss": 0.8253014087677002,
+  "n_seeds": 1,
+  "seed_val_scores": [
+    {
+      "seed": 42,
+      "val_score": 0.8253014087677002,
+      "best_epoch": 1,
+      "epochs_run": 1
+    }
+  ],
+  "val_score_mean": 0.8253014087677002,
+  "val_score_std": 0.0,
+  "history": {
+    "train_loss": [
+      0.8730649352073669
+    ],
+    "val_loss": [
+      0.8253014087677002
+    ]
+  },
+  "resource": {
+    "dataset": "mitbih",
+    "n_qubits": 8,
+    "coded_qubits": 5,
+    "trash_qubits": 3,
+    "n_layers": 3,
+    "bound": 0.0,
+    "total_qubits": 12,
+    "circuit_depth": 553,
+    "circuit_width": 12,
+    "cx_count": 302,
+    "loader_depth": 494,
+    "n_params": 54,
+    "synth_time_swaptest_s": 11.47,
+    "synth_time_loader_s": 9.89,
+    "backend": "classiq:simulator_statevector"
+  },
+  "torch_version": "2.13.0+cpu",
+  "device_name": "local_statevector (cpu)"
+}

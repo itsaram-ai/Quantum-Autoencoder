@@ -1,4 +1,5 @@
 from classiq import qfunc, QBit, Output, allocate, H, create_model, synthesize
+from importlib.metadata import version
 
 @qfunc
 def main(q: Output[QBit]):
@@ -6,4 +7,4 @@ def main(q: Output[QBit]):
     H(q)
 
 qprog = synthesize(create_model(main))
-print("OK — Classiq cloud backend reachable, SDK 1.17.0")
+print(f"OK — Classiq cloud backend reachable, SDK {version('classiq')}")

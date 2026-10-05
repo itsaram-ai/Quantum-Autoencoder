@@ -15,7 +15,7 @@ wfdb>=4.1
 torch>=2.0
 
 # Quantum autoencoder (Classiq platform)
-classiq==1.17.0
+classiq==1.23.0
 
 # Plotting & progress bars
 matplotlib>=3.7

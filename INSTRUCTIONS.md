@@ -158,7 +158,7 @@ minutes per run on an NVIDIA RTX 5070 Ti laptop GPU, 4.93 hours for all 17.
 ### The quantum autoencoder
 
 ```bash
-python scripts/run_score_mode_comparison.py
+python scripts/run_score_mode_comparison.py --no-report
 ```
 
 This is the entry point that produced the reported quantum runs. It trains both scoring
@@ -167,8 +167,9 @@ names that appear in `master_results.csv`. It never contacts the Classiq cloud, 
 resumable, so a run whose history file already exists is skipped and it is safe to
 interrupt. 14 runs, 5.59 hours on the same GPU.
 
-`--dataset` limits it to one dataset, `--force` redoes completed runs and `--report-only`
-rebuilds the summary without training.
+`--dataset` limits it to one dataset and `--force` redoes completed runs. Without
+`--no-report` it also writes a summary table to `docs/summaries/`, and `--report-only`
+rebuilds that summary without training.
 
 To train one configuration on its own:
 
@@ -192,13 +193,13 @@ names them under an older convention and would add a parallel set of rows to
 ### Selecting the best configuration
 
 ```bash
-python scripts/select_best_qae.py
+python scripts/select_best_qae.py --no-report
 ```
 
 Reads the saved runs and checkpoints and retrains nothing. It picks the compression point
 on validation only, never on test, re-scoring each checkpoint where the validation split
-has anomalies to score against. Writes `results/best_qae_selection.json`. Seconds to a few
-minutes.
+has anomalies to score against. Writes `results/best_qae_selection.json`, and without
+`--no-report` a summary table to `docs/summaries/` as well. Seconds to a few minutes.
 
 ### Total
 

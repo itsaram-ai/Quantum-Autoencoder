@@ -126,7 +126,6 @@ dissertation are accounted for.
 | `checkpoints/` | 41 trained model files, 6.7 MB. Lets a reader re-score the test set without retraining. One of them, `lstm_ae_mimic4_tuned.pt`, is left over from a run that was superseded and never reported; it has no entry in `master_results.csv`. |
 | `docs/fig_capacity_heatmap.png` | Figure 5.9, the quantum capacity grid. From `make_qae_figures.py`. |
 | `docs/fig_auc_vs_compression.png` | Figure 5.18, ROC-AUC against the compression operating point. From `make_qae_figures.py`. |
-| `docs/data_preparation.md` | The full written description of the data pipeline. |
 | `docs/figure_4_2_qae_m5_L3.qasm` | The synthesised MIT-BIH circuit at m = 5, L = 3, exported from Classiq as OpenQASM 3.0. |
 | `docs/*.jpg` | Four screenshots of the circuit in the Classiq viewer. |
 | `logs/` | Console output of the score-mode comparison run. |
@@ -176,11 +175,11 @@ python src/train_tcn_ae.py --config src/config/tcn_ae_mimic4.yaml --run-name tcn
 ```
 
 ```bash
-python scripts/run_score_mode_comparison.py
+python scripts/run_score_mode_comparison.py --no-report
 ```
 
 ```bash
-python scripts/select_best_qae.py
+python scripts/select_best_qae.py --no-report
 ```
 
 Redraw the figures, which needs no data and takes seconds:
