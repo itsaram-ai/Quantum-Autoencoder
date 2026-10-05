@@ -1,16 +1,13 @@
-"""Render the two RQ2 figures for the QAE capacity study, from saved results only.
+"""Draw the two quantum capacity figures from saved results.
 
-Reads each ``results/qae_mitbih_m{m}_L{L}_{history,metrics}.json`` (the source of
-truth produced by ``train_qae.py``) and writes two PNGs into ``docs/``:
+The first shows how detection varies across the grid of latent size against circuit
+depth. The second shows detection against how hard the window was compressed, which
+is where over compression becomes visible.
 
-  1. fig_capacity_heatmap.png   — ROC-AUC over the (latent m x n_layers) grid.
-  2. fig_auc_vs_compression.png — ROC-AUC vs normal-only validation score, showing
-                                  the sweet-band / over-compression relationship.
+Nothing is retrained and no number is written into this file. Everything is read
+from the results folder, so rerunning after any retraining refreshes the figures.
 
-Reconstructable: no numbers are hard-coded; everything is parsed from disk. Re-run
-after any retrain to refresh the figures.
-
-    conda run -n quantum-ae python scripts/make_qae_figures.py
+    python scripts/make_qae_figures.py
 """
 
 import json

@@ -1,23 +1,18 @@
-"""Recover per-window MIMIC-IV synthetic anomaly TYPE labels (analysis only).
+"""Work out which kind of fault was injected into each MIMIC-IV test window.
 
-The data-preparation pipeline (``src/prepare_data.py``) injects five synthetic
-ICU-artefact anomaly types into the MIMIC-IV test set but saves only a *binary*
-label array (0=normal, 1=anomaly); the per-window type is not persisted. This
-script recovers the type faithfully WITHOUT retraining or touching the processed
-windows, by replaying the exact injection RNG (seed 42) on the clean
-(pre-injection) normalised windows reconstructed from the saved scaler.
+The pipeline injects five different faults but records only whether a window is
+anomalous, not which fault it received. That is enough to train and score with, but
+not enough to ask which faults each model finds and which it misses.
 
-Faithfulness is guaranteed by a byte-identity assertion: the re-injected windows
-must equal ``mimic4_test_windows.npy`` exactly. If they do, the recovered types
-are precisely the ones used at preparation time.
+Rather than rerun the pipeline, this replays the injection. Starting from the clean
+windows and the same seed, the same choices come out in the same order. The replayed
+windows are then compared against the saved ones and must match exactly. If they do,
+the recovered fault types are certainly the ones actually used.
 
-Outputs (analysis artefacts only; the processed data are NOT modified):
-  results/mimic4_test_anomaly_types.npy   (M,) str  – 'normal' or one of the 5 types
+The processed data are not modified. The result is written to the results folder and
+feeds the per fault figure.
 
-Run:
-  python scripts/recover_mimic_anomaly_types.py
-  (or:  "/c/Users/aramg/miniconda3/Scripts/conda.exe" run -n quantum-ae \
-         python scripts/recover_mimic_anomaly_types.py)
+    python scripts/recover_mimic_anomaly_types.py
 """
 from __future__ import annotations
 

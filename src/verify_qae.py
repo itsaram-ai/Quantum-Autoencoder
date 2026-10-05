@@ -1,15 +1,19 @@
-"""Verify the LOCAL torch statevector engine against Classiq ground truth (WP3).
+"""Check the local statevector engine against Classiq.
 
-Two checks, per the plan §7 ("verify the amplitude-loader statevector round-trip
-before trusting any score"):
-  1. Loader round-trip — Classiq inplace_prepare_amplitudes reproduces x/||x|| exactly.
-  2. Score equivalence — local torch ``P(trash=0)`` == Classiq simulator_statevector
-     ``P(trash=0)`` (split-register ground truth) to < 1e-6.
+Every quantum result in this project comes from the PyTorch engine in
+``models/qae.py`` rather than from Classiq, so that claim has to be tested. This
+script does it in two steps on a few windows.
 
-A few windows, a few cloud calls — quick. Run before any sweep; the runner calls it
-once per dataset during its build phase.
+First it loads a window through Classiq and reads the state back, to confirm the
+loader really does put the scaled window into the register. Then it runs the same
+window and the same weights through both engines and compares the probability that
+the trash register reads zero, which is the quantity the anomaly score is built on.
+The two should agree to well under a millionth.
 
-    conda run -n quantum-ae python src/verify_qae.py --dataset mitbih --coded-qubits 6 --n 3
+It takes about 90 seconds and needs a Classiq account. Worth running before trusting
+any quantum number.
+
+    python src/verify_qae.py --dataset mitbih --coded-qubits 5 --n-layers 3
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from qae_classiq import (
 
 
 def classiq_loader_fidelity(amps: np.ndarray, n: int) -> float:
+    """Load a window through Classiq and measure how closely the state matches it."""
     qp = synthesize(build_loader_model(amps.tolist(), n))
     with ExecutionSession(qp, execution_preferences=_statevector_prefs(1)) as es:
         res = es.sample()
@@ -39,6 +44,7 @@ def classiq_loader_fidelity(amps: np.ndarray, n: int) -> float:
 
 def classiq_p_trash_zero(amps: np.ndarray, weights: np.ndarray, n: int, m: int,
                          n_layers: int, bound: float = 0.0) -> float:
+    """Ask Classiq for the probability that the trash register reads all zeros."""
     qp = synthesize(build_ref_split_model(amps.tolist(), n, m, bound, n_layers))
     with ExecutionSession(qp, execution_preferences=_statevector_prefs(1)) as es:
         res = es.sample({"w": [float(x) for x in weights]})
@@ -51,6 +57,7 @@ def classiq_p_trash_zero(amps: np.ndarray, weights: np.ndarray, n: int, m: int,
 
 def run(dataset: str, coded_qubits: int, n_windows: int, bound: float = 0.0,
         tol: float = 1e-6, n_layers: int = 4) -> bool:
+    """Run both checks over several windows and print a pass or fail line."""
     n = n_qubits_for(dataset)
     m = coded_qubits
     windows, _ = load_split(dataset, "test", raw=True)

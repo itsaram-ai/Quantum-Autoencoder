@@ -1,23 +1,19 @@
-"""Surgical fix: write the injected MIMIC-IV test anomalies into the RAW test array.
+"""A one off repair for output from an older version of the data pipeline.
 
-Background
-----------
-The QAE reads ``data/processed/mimic4_test_windows_raw.npy`` (amplitude encoding does
-its own L2 normalisation). That raw array was originally saved BEFORE anomaly injection,
-so it was clean and the QAE was scored on anomaly-free inputs (forcing ROC-AUC ~0.498,
-i.e. chance). This script puts the SAME injected anomalies (same rows, same events) into
-the raw array in RAW units, by inverting the per-channel scaler on the injected,
-z-scored classical array and writing the result back ONLY at the anomaly rows. Normal
-rows stay byte-identical.
+The quantum model reads the unscaled copy of the MIMIC-IV test windows. An earlier
+version of the pipeline wrote that copy before the synthetic anomalies were injected,
+so the quantum model was being scored on clean data and could not do better than
+chance. This script puts the same anomalies into the unscaled copy, in the right
+units, by undoing the scaling on the corrected array and writing back only the rows
+that should have been corrupted. Normal rows are left exactly as they were.
 
-Only ``data/processed/mimic4_test_windows_raw.npy`` is overwritten, and only after ALL
-verification gates pass (otherwise it aborts without writing). The classical array
-(``mimic4_test_windows.npy``), the labels, and every MIT-BIH / MIMIC train+val array are
-left untouched and are verified byte-identical against
-``data/processed/_backup_pre_mimic_rawfix/``.
+The current pipeline writes both copies correctly, so a fresh run does not need this.
+It is kept as a record of the repair.
 
-Run (quantum-ae conda env):
-    "/c/Users/aramg/miniconda3/Scripts/conda.exe" run -n quantum-ae python scripts/fix_mimic_raw_test.py
+It overwrites one file, and only if every check passes first. If any check fails it
+stops without writing anything.
+
+    python scripts/fix_mimic_raw_test.py
 """
 
 from __future__ import annotations
@@ -61,7 +57,7 @@ def main() -> None:
     inv = invert_scaler_mimic4(cls, scaler)
     raw_fixed[anom] = inv[anom]
 
-    # ── Verification gates (against the backup) ──────────────────────────────────
+    # Every check below must pass before anything is written.
     bk_cls = np.load(BACKUP / "mimic4_test_windows.npy")
     bk_raw = np.load(BACKUP / "mimic4_test_windows_raw.npy")
     bk_labels = np.load(BACKUP / "mimic4_test_labels.npy")
@@ -98,7 +94,7 @@ def main() -> None:
     if not all_pass:
         sys.exit("\nABORTED: a verification gate FAILED — raw array NOT overwritten.")
 
-    # ── Commit: overwrite ONLY the raw test array ────────────────────────────────
+    # All checks passed, so write the one file this script is allowed to change.
     np.save(PROC / "mimic4_test_windows_raw.npy", raw_fixed)
     print(f"\nOK — overwrote {(PROC / 'mimic4_test_windows_raw.npy').relative_to(ROOT)} "
           f"({int(anom.sum())} anomaly rows now carry injected events in raw units; "

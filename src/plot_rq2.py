@@ -1,36 +1,19 @@
-"""RQ2 compression curves — AUC / F1 vs bottleneck size (read-only).
+"""Draw how detection changes as the bottleneck is made smaller.
 
-This script does NOT train or evaluate anything. It only reads the per-run
-artefacts that the train scripts already wrote and draws the RQ2 plots, so it is
-safe to run at any time (it simply plots whatever sweep points exist so far).
+This trains nothing. It reads the files the trainers already wrote and plots
+whatever sweep points exist, so it is safe to run at any time.
 
-For every ``results/<run>_history.json`` it pairs the history with the matching
-``results/<run>_metrics.json`` and records:
-  * ``config.model_name``      (defaults to ``lstm_ae`` for the earliest LSTM runs
-                                whose config predates the ``model_name`` field)
-  * ``config.dataset``
-  * ``config.model.latent_dim``
-  * ``n_params``
-  * ``code_size``              (TCN-AE only; absent for the LSTM-AE)
-  * ``roc_auc`` and ``f1``     (from the metrics JSON)
+The x axis is the size of the bottleneck, measured in stored values so the two
+classical models can be compared honestly. For the LSTM autoencoder that is simply
+the latent vector. For the temporal convolutional autoencoder the bottleneck keeps a
+time axis, so its size is the latent width multiplied by the shortened length, which
+comes to eight times larger on both datasets.
 
-Bottleneck size (x-axis, in *stored values*):
-  * LSTM-AE -> ``latent_dim`` (the latent vector is the whole bottleneck)
-  * TCN-AE  -> ``code_size``  (= latent_dim x T/pool, i.e. x8 on both datasets)
+Only runs that vary the bottleneck and nothing else are plotted. The capacity
+ablation changes the width of the network as well, so including it would put two
+points at the same place on the x axis for different reasons.
 
-Only the clean latent-dim sweep is plotted: runs named ``{model}_{dataset}`` (the
-base operating point) or ``{model}_{dataset}_l{N}`` (a sweep point). Other runs —
-e.g. the ``_h128`` capacity ablation (which changes hidden_size, not just the
-bottleneck) or any ``_determ`` reproducibility re-run — are deliberately excluded
-so each model has exactly one point per bottleneck size.
-
-Outputs:
-  * results/rq2_mitbih.png        (ROC-AUC and F1 vs bottleneck size, both models)
-  * results/rq2_mimic4.png
-  * results/rq2_sweep_summary.csv  (tidy long-form table of every sweep point)
-
-Run:
-    conda run -n quantum-ae python src/plot_rq2.py
+    python src/plot_rq2.py
 """
 
 from __future__ import annotations
@@ -59,14 +42,14 @@ STYLE = {
 
 
 def _fmt_params(n: int) -> str:
-    """Compact parameter-count label, e.g. 40658 -> '41k'."""
+    """Shorten a parameter count for use as a label, so 40,658 becomes 41k."""
     if n >= 1000:
         return f"{n / 1000:.0f}k"
     return str(n)
 
 
 def collect_points() -> list[dict]:
-    """Gather one record per clean RQ2 sweep run found under ``results/``."""
+    """Collect one record per sweep run found in the results folder."""
     points: list[dict] = []
     for hist_path in sorted(RESULTS.glob("*_history.json")):
         run_name = hist_path.name[: -len("_history.json")]
@@ -83,14 +66,16 @@ def collect_points() -> list[dict]:
         model_name = cfg.get("model_name", "lstm_ae")  # early LSTM configs lack it
         dataset = cfg.get("dataset", "")
         latent_dim = cfg.get("model", {}).get("latent_dim")
-        code_size = hist.get("code_size")  # TCN-AE only
+        code_size = hist.get("code_size")  # recorded by the convolutional model only
 
-        # Keep only the clean latent sweep: base run or '_l{N}' sweep point.
+        # Accept only the base run and its numbered sweep points. Anything else
+        # varies something other than the bottleneck.
         pattern = rf"^{re.escape(model_name)}_{re.escape(dataset)}(_l\d+)?$"
         if not re.match(pattern, run_name):
             continue
 
-        # x-axis: LSTM uses latent_dim; TCN uses code_size (per the plan).
+        # The convolutional bottleneck keeps a time axis, so its true size is the
+        # recorded code size. The recurrent one is just the latent vector.
         bottleneck = code_size if code_size is not None else latent_dim
         if bottleneck is None or dataset not in DATASETS:
             continue
@@ -109,7 +94,7 @@ def collect_points() -> list[dict]:
 
 
 def write_summary_csv(points: list[dict], path: Path) -> None:
-    """Write the tidy long-form sweep table (one row per point)."""
+    """Write the sweep out as a table, one row per point."""
     fields = [
         "dataset", "model", "run_name", "latent_dim",
         "bottleneck_size", "n_params", "roc_auc", "f1",
@@ -128,7 +113,7 @@ def write_summary_csv(points: list[dict], path: Path) -> None:
 
 
 def _plot_metric(ax, points: list[dict], metric: str, ylabel: str) -> None:
-    """Draw one metric panel (both models overlaid, points annotated w/ params)."""
+    """Draw one panel with both models on it, each point labelled with its size."""
     all_x = sorted({p["bottleneck_size"] for p in points})
     for model, style in STYLE.items():
         pts = sorted(
@@ -160,7 +145,7 @@ def _plot_metric(ax, points: list[dict], metric: str, ylabel: str) -> None:
 
 
 def plot_dataset(dataset: str, points: list[dict], path: Path) -> bool:
-    """Draw the AUC + F1 compression curves for one dataset. Returns False if empty."""
+    """Draw both panels for one dataset. Returns false if there is nothing to draw."""
     ds_points = [p for p in points if p["dataset"] == dataset]
     if not ds_points:
         print(f"  {dataset}: no points yet — skipping figure")

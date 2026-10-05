@@ -1,3 +1,6 @@
+"""Check that the Classiq cloud is reachable, by synthesising one small circuit."""
+from importlib.metadata import version
+
 from classiq import qfunc, QBit, Output, allocate, H, create_model, synthesize
 from importlib.metadata import version
 

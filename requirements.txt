@@ -14,8 +14,10 @@ wfdb>=4.1
 # Classical baselines (LSTM-AE, TCN-AE)
 torch>=2.0
 
-# Quantum autoencoder (Classiq platform)
-classiq==1.23.0
+# Quantum autoencoder (Classiq platform).
+# The reported results were produced with 1.17.0, which Classiq no longer support.
+# Checked on 3 August 2026 with 1.23.0. See INSTRUCTIONS.md, section 7.
+classiq>=1.23.0
 
 # Plotting & progress bars
 matplotlib>=3.7

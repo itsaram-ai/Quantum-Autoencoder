@@ -1,19 +1,23 @@
-"""Train + evaluate the Quantum Autoencoder (WP3) on one dataset/config.
+"""Train the quantum autoencoder and score it on the test split.
 
-Mirrors train_lstm_ae.py discipline (seed 42, normal-only training, early stop on
-normal-only val score, shared evaluate.py, master-table rebuild) but the model is the
-amplitude-encoding QAE simulated as an EXACT LOCAL statevector circuit (models/qae.py),
-which the Step-1 verification proved bit-identical to Classiq's simulator_statevector
-(max |Δ|=6e-16) while being ~6000x faster — so the whole sweep runs locally in minutes.
+This follows the same discipline as the two classical trainers: the same seed, the
+same filtering to normal windows, the same early stopping signal, and the same
+shared scoring module. What differs is the model. It is a quantum circuit, simulated
+exactly on the local engine in ``models/qae.py`` rather than sent to the cloud. That
+engine was checked against Classiq and agrees to within a rounding error, while
+running thousands of times faster, which is what makes a full sweep possible at all.
 
-Score: S = 1 - F = 1 - P(trash=|0...0>), computed directly from the statevector (no
-swap-test ancilla). Classiq is touched only for (a) the cached resource table
-(circuit depth/width) and (b) the separate shot-based swap-test check on the best config
-(see scripts/run_qae_all.py); neither is on the training path.
+A window is scored by how far the trash register ends up from all zeros. The score is
+read straight off the simulated state, so the swap test and its extra qubit are not
+needed here. Classiq is used only for the circuit resource table and for the separate
+shot based check, and neither of those is on the training path.
 
-Run (in the quantum-ae conda env):
-    conda run -n quantum-ae python src/train_qae.py --config src/config/qae_mitbih.yaml \
-        --run-name qae_mitbih_m6 --coded-qubits 6
+Several restarts are trained from different starting weights and the best one is
+kept, because a variational circuit is more sensitive to where it starts than a
+neural network is.
+
+    python src/train_qae.py --config src/config/qae_mitbih.yaml \
+        --run-name qae_mitbih_m5_L3 --coded-qubits 5 --n-layers 3 --no-verify --no-resource
 """
 
 from __future__ import annotations
@@ -44,8 +48,6 @@ from models.qae import (
 ROOT = Path(__file__).resolve().parent.parent
 
 
-# ─── Reproducibility ────────────────────────────────────────────────────────────
-
 def set_seed(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -55,19 +57,16 @@ def set_seed(seed: int) -> None:
 
 def resolve_device(spec: str) -> str:
     if spec == "auto":
-        # Full-data training over 100k+ windows benefits from the GPU; the 2^n
-        # statevector is tiny but the batch dimension is large.
+        # The simulated state is tiny, but there are a great many windows to push
+        # through it, so the graphics card still helps.
         return "cuda" if torch.cuda.is_available() else "cpu"
     return spec
 
 
-# ─── Subsampling (documented, seed-42, anomaly-rate-preserving) ─────────────────
-
 def stratified_subsample(labels: np.ndarray, n_target: int, seed: int) -> np.ndarray:
-    """Indices of a class-proportion-preserving subsample of size ~n_target.
-
-    ``n_target=None`` means use the FULL split (fair comparison with the baselines).
-    """
+    """Take a smaller sample of a split while keeping the same mix of normal and
+    anomalous windows. Asking for no target uses the whole split, which is what the
+    reported runs do."""
     n = len(labels)
     if n_target is None or n_target >= n:
         return np.arange(n)
@@ -84,15 +83,13 @@ def stratified_subsample(labels: np.ndarray, n_target: int, seed: int) -> np.nda
 
 
 def subsample_normal(labels: np.ndarray, n_target: int, seed: int) -> np.ndarray:
-    """Indices of up to n_target normal (label==0) windows (None = all normals)."""
+    """Take a smaller sample of the normal windows only."""
     normal = np.where(labels == 0)[0]
     if n_target is None or n_target >= len(normal):
         return normal
     rng = np.random.default_rng(seed)
     return np.sort(rng.choice(normal, size=n_target, replace=False))
 
-
-# ─── Config + overrides ─────────────────────────────────────────────────────────
 
 def apply_overrides(cfg: dict, ov: dict) -> str:
     if ov.get("coded_qubits") is not None:
@@ -117,16 +114,14 @@ def apply_overrides(cfg: dict, ov: dict) -> str:
     return ov.get("run_name") or cfg.get("run_name") or f"{model_name}_{cfg['dataset']}_m{m}"
 
 
-# ─── Training ─────────────────────────────────────────────────────────────────
-
 def _train_one_seed(seed: int, n: int, m: int, n_layers: int, score_mode: str,
                     prec_dtype: torch.dtype, device: str, tr_a_t: torch.Tensor,
                     va_normal_t: torch.Tensor, tcfg: dict) -> dict:
-    """Train one random restart; return its best NORMAL-only-val checkpoint + history.
+    """Train one restart and hand back its best epoch.
 
-    The kept state is the epoch with the lowest normal-only validation score (the same
-    early-stopping signal as the baselines). Returns a CPU state_dict so the caller can
-    compare restarts and persist only the global best.
+    The epoch kept is the one with the lowest validation score on normal windows,
+    which is the same signal the classical trainers use. The caller compares the
+    restarts and saves only the best of them.
     """
     set_seed(seed)
     enc = QAEEncoder(n, m, n_layers=n_layers, seed=seed, dtype=prec_dtype,
@@ -193,10 +188,11 @@ def train(config_path: str, overrides: dict | None = None,
     trash = n - m
     total_qubits = 2 * n - m + 1
     tcfg, dcfg, ecfg = cfg["train"], cfg["data"], cfg["eval"]
-    cfg["model"]["latent_dim"] = m  # land on the RQ2 axis shared with the baselines
-    # float32 (complex64) for training/scoring: ~30-60x faster on a GeForce GPU than
-    # float64, and AUC-equivalent (only score *ranking* matters). The engine's exactness
-    # vs Classiq is proven separately in float64 by verify_qae.
+    cfg["model"]["latent_dim"] = m  # recorded so it lines up with the baselines
+    # Lower precision is used for training and scoring, because it is far faster and
+    # makes no difference to the result: only the order of the scores matters, not
+    # their last few digits. The exactness of the engine is proved separately, at full
+    # precision, by verify_qae.py.
     prec = str(cfg["qae"].get("precision", "float32"))
     prec_dtype = torch.float64 if prec == "float64" else torch.float32
 
@@ -210,12 +206,13 @@ def train(config_path: str, overrides: dict | None = None,
 
     set_seed(seed)
 
-    # ── Load raw splits (QAE path uses amplitude encoding's inherent normalisation) ─
+    # The unscaled windows are read here, because the encoding scales each window by
+    # its own length and needs to see the true size of one channel against another.
     tr_w, tr_l = load_split(dataset, "train", raw=True)
     va_w, va_l = load_split(dataset, "val", raw=True)
     te_w, te_l = load_split(dataset, "test", raw=True)
 
-    # ── Documented subsampling (plan §4) ──────────────────────────────────────
+    # Optional subsampling. The reported runs use the full splits.
     tr_idx = subsample_normal(tr_l, dcfg["n_train"], seed)
     va_idx = stratified_subsample(va_l, dcfg["n_val"], seed)
     te_idx = stratified_subsample(te_l, dcfg["n_test"], seed)
@@ -228,7 +225,7 @@ def train(config_path: str, overrides: dict | None = None,
           f"val {len(va_l)} ({100*np.mean(va_l==1):.1f}% anom) | "
           f"test {len(te_l)} ({100*np.mean(te_l==1):.1f}% anom)")
 
-    # ── Amplitudes ─────────────────────────────────────────────────────────────
+    # Turn each window into a valid quantum state.
     tr_a, tr_zero = windows_to_amplitudes(tr_w)
     va_a, _ = windows_to_amplitudes(va_w)
     te_a, te_zero = windows_to_amplitudes(te_w)
@@ -236,18 +233,19 @@ def train(config_path: str, overrides: dict | None = None,
         print(f"  zero-norm windows -> uniform state: train {int(tr_zero.sum())}, "
               f"test {int(te_zero.sum())}")
 
-    # ── Optional ground-truth verification (plan §7) ───────────────────────────
+    # Optionally check the local engine against Classiq before trusting it. This
+    # needs an account, so it is skipped with --no-verify.
     if verify:
         from verify_qae import run as verify_run
         if not verify_run(dataset, m, n_windows=2, bound=bound, n_layers=n_layers):
             raise RuntimeError("QAE local engine failed verification vs Classiq")
 
-    # ── Model sizing ─────────────────────────────────────────────────────────
+    # Work out how many qubits and trainable angles this configuration needs.
     n_params = n_encoder_weights(n, m, n_layers)
     print(f"\nQAE encoder: {n_params} trainable params  "
           f"(= n_layers*n*2 + trash*2 = {n_layers}*{n}*2 + {trash}*2)")
 
-    # ── Tensors shared across seeds ──────────────────────────────────────────
+    # Prepared once and reused by every restart.
     tr_a_t = torch.from_numpy(tr_a).to(prec_dtype)
     va_normal_a = va_a[va_l == 0]
     va_normal_t = torch.from_numpy(va_normal_a).to(prec_dtype).to(device)
@@ -258,7 +256,7 @@ def train(config_path: str, overrides: dict | None = None,
     res_dir.mkdir(parents=True, exist_ok=True)
     ckpt_path = ckpt_dir / f"{run_name}.pt"
 
-    # ── Multi-seed training: keep the restart with the best normal-only val score ─
+    # Train each restart in turn and keep whichever ends up best on validation.
     seeds = [seed + i for i in range(n_seeds)]
     print(f"\nTraining {n_seeds} seed(s) {seeds} (max_epochs={tcfg['max_epochs']}, "
           f"patience={tcfg['patience']}, batch={tcfg['batch_size']}, lr={tcfg['lr']}):  "
@@ -285,13 +283,13 @@ def train(config_path: str, overrides: dict | None = None,
           f"val S across seeds: mean {val_score_mean:.6f} ± {val_score_std:.6f}.  "
           f"Best seed {best_seed}: val S {best_val:.6f} @ epoch {best_epoch}.")
 
-    # Persist the global-best restart as this run's checkpoint.
+    # Save the winning restart as this run's model.
     torch.save({"state_dict": best["best_state"],
                 "n": n, "m": m, "n_layers": n_layers, "seed": best_seed,
                 "epoch": best_epoch, "val_loss": best_val,
                 "seed_records": seed_records}, ckpt_path)
 
-    # ── Evaluate best checkpoint via the SHARED evaluator ──────────────────────
+    # Score the winner through the shared evaluator, the same one the baselines use.
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
     best = QAEEncoder(n, m, n_layers=n_layers, seed=best_seed, dtype=prec_dtype,
                       score_mode=score_mode).to(device)
@@ -308,13 +306,13 @@ def train(config_path: str, overrides: dict | None = None,
     result = {"metrics": metrics, "val_scores": val_scores, "test_scores": test_scores}
     save_eval_outputs(res_dir, run_name, result, te_l,
                       title=f"{run_name} — test scores (AUC={metrics['roc_auc']:.3f})")
-    # Re-draw the histogram with the QAE x-axis label (only allowed evaluate.py edit).
+    # Redraw the histogram with an axis label that suits this model's score.
     plot_score_hist(test_scores, te_l, metrics["threshold"],
                     res_dir / f"{run_name}_score_hist.png",
                     title=f"{run_name} — test scores (AUC={metrics['roc_auc']:.3f})",
                     score_label="1 - fidelity")
 
-    # ── Resource metrics (cached Classiq synthesis; off the training path) ─────
+    # Ask Classiq how large the circuit is. Cached, and not part of training.
     res_meta = None
     res_json = (ROOT / cfg["paths"]["cache_dir"]
                 / f"resource_{dataset}_m{m}_b{bound}_L{n_layers}.json")
@@ -326,7 +324,7 @@ def train(config_path: str, overrides: dict | None = None,
                                     ROOT / cfg["paths"]["cache_dir"], n_layers)
     circuit_depth = res_meta["circuit_depth"] if res_meta else None
 
-    # ── history.json (shape compatible with rebuild_master_table) ──────────────
+    # Record how training went, in the shape the results table expects.
     with open(res_dir / f"{run_name}_history.json", "w") as fh:
         json.dump({
             "run_name": run_name,

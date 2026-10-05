@@ -1,4 +1,7 @@
-"""Export the synthesised QAE circuit (Figure 4.2) from Classiq."""
+"""Export the synthesised circuit from Classiq, for inspection in its viewer.
+
+Needs a Classiq account. Not part of any reported result.
+"""
 import sys
 from pathlib import Path
 
@@ -11,7 +14,7 @@ from classiq import show, synthesize                 # noqa: E402
 from qae_classiq import build_swaptest_model         # noqa: E402
 from models.qae import windows_to_amplitudes         # noqa: E402
 
-# MIT-BIH headline configuration: n = 8, m = 5, L = 3, bound = 0.0
+# The reported MIT-BIH configuration.
 X = np.load(ROOT / "data/processed/mitbih_test_windows_raw.npy", mmap_mode="r")
 amps, zero = windows_to_amplitudes(np.asarray(X[0:1], dtype=np.float64))
 assert not zero[0], "window has zero energy, pick another index"

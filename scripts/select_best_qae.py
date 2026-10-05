@@ -1,33 +1,23 @@
-"""Select the best QAE compression point on VALIDATION, then report its TEST metrics.
+"""Choose the quantum configuration to report, using validation data only.
 
-Point 4 (best-config-on-validation). Capacity (``n_layers``) is fixed a priori — like
-the baselines' ``latent_dim`` — so the only thing chosen here is the compression point
-``m`` in the sweep, at the CANONICAL depth ``n_layers=3``, selected on the VALIDATION
-split (never on test, never on accuracy):
+The circuit depth is fixed in advance, in the same way the classical bottleneck sizes
+are, so the only thing chosen here is how hard the window is compressed. It is chosen
+on validation and never on test.
 
-  * MIT-BIH  — validation HAS anomalies  -> pick the ``m`` with the highest validation
-               ROC-AUC (threshold-free). Recomputed here by loading each saved
-               checkpoint and re-scoring the val split with ``QAEEncoder.score_numpy``
-               (NO retraining).
-  * MIMIC-IV — validation is anomaly-free -> can't compute AUC; pick the ``m`` with the
-               best normal-only validation score (``best_val_loss`` from history.json,
-               lower = better). This is the same signal early-stopping already uses.
+Which signal is used depends on the dataset, and the script works that out for itself
+by looking at whether the validation split contains any anomalies. MIT-BIH does, so
+the configuration with the best validation ROC-AUC wins, recomputed by reloading each
+saved model and re-scoring. MIMIC-IV does not, so ROC-AUC cannot be calculated there
+and the best validation score on normal windows is used instead, which is the same
+signal early stopping already watches.
 
-The rule is chosen automatically from whether the dataset's val split contains any
-anomalies, which yields exactly the mapping above and is self-documenting.
+Accuracy is deliberately not used to choose. It depends on where the threshold sits
+and is misleading when one class is much larger than the other, so it is reported
+alongside the rest but never selected on.
 
-Why not select on accuracy: accuracy is threshold-dependent and unreliable under class
-imbalance. We select on AUC / val-score (threshold-free / unsupervised) and only *report*
-accuracy as a descriptive metric alongside ROC-AUC / precision / recall / F1.
+Nothing is retrained and no existing result is changed.
 
-Run (in the quantum-ae conda env):
-    conda run -n quantum-ae python scripts/select_best_qae.py
-
-Reads only (no retraining, no change to existing results):
-    results/*_history.json, results/{run}_metrics.json, checkpoints/{run}.pt
-Writes:
-    results/best_qae_selection.json
-    docs/summaries/best_qae_config.md   (unless --no-report)
+    python scripts/select_best_qae.py --no-report
 """
 
 from __future__ import annotations
@@ -55,10 +45,8 @@ REPORT_PATH = ROOT / "docs" / "summaries" / "best_qae_config.md"
 SELECTION_JSON = RESULTS_DIR / "best_qae_selection.json"
 
 
-# ─── Collect runs from history.json ──────────────────────────────────────────
-
 def _test_metrics(run_name: str) -> dict | None:
-    """Load a run's saved TEST metrics, backfilling accuracy from confusion if absent."""
+    """Load one run's saved test metrics."""
     mp = RESULTS_DIR / f"{run_name}_metrics.json"
     if not mp.exists():
         return None
@@ -69,11 +57,7 @@ def _test_metrics(run_name: str) -> dict | None:
 
 
 def collect_runs() -> dict:
-    """Group every run by model family / dataset from results/*_history.json.
-
-    Returns ``{"qae": {dataset: [rec, ...]}, "classical": {dataset: [rec, ...]}}`` where
-    each ``rec`` carries the config knobs and the run's saved TEST metrics.
-    """
+    """Gather every run on disk, grouped by model family and dataset."""
     out = {"qae": {}, "classical": {}}
     for hist_path in sorted(RESULTS_DIR.glob("*_history.json")):
         run_name = hist_path.name[: -len("_history.json")]
@@ -90,8 +74,8 @@ def collect_runs() -> dict:
             "dataset": dataset,
             "n_layers": hist.get("n_layers"),
             "m": cfg.get("model", {}).get("coded_qubits"),
-            # latent_dim is the comparable bottleneck axis: QAE sets it = m at runtime,
-            # the classical baselines store it directly (coded_qubits is None for them).
+            # The bottleneck size, recorded the same way for every model so the three
+            # can be plotted on one axis.
             "latent_dim": cfg.get("model", {}).get(
                 "latent_dim", cfg.get("model", {}).get("coded_qubits")),
             "params": hist.get("n_params"),
@@ -108,21 +92,18 @@ def collect_runs() -> dict:
     return out
 
 
-# ─── Validation signal for the QAE candidates ────────────────────────────────
-
 def val_has_anomalies(dataset: str, n_val, seed: int) -> bool:
-    """Does this dataset's (sub-sampled) validation split contain any anomalies?"""
+    """Does this dataset have any anomalies in its validation split?"""
     _, va_l = load_split(dataset, "val", raw=True)
     idx = stratified_subsample(va_l, n_val, seed)
     return bool(np.any(va_l[idx] == 1))
 
 
 def val_roc_auc(rec: dict) -> float:
-    """Recompute validation ROC-AUC for a QAE run by re-scoring the val split.
+    """Re-score a saved model on validation, to work out its ROC-AUC there.
 
-    Loads ``checkpoints/{run}.pt``, rebuilds the encoder with the run's depth /
-    score_mode / precision, and scores the SAME val subset the run trained against
-    (``stratified_subsample`` with the run's ``n_val``/seed). No retraining.
+    The model is rebuilt from its own saved settings and run over the same validation
+    windows it was trained against. Nothing is retrained.
     """
     dataset = rec["dataset"]
     n = n_qubits_for(dataset)
@@ -146,7 +127,7 @@ def val_roc_auc(rec: dict) -> float:
 
 
 def select_for_dataset(dataset: str, candidates: list[dict]) -> dict:
-    """Pick the winning ``m`` per the documented validation rule and return a summary."""
+    """Apply the selection rule to one dataset and return the winner with its rivals."""
     candidates = sorted(candidates, key=lambda r: (r["m"] if r["m"] is not None else 0))
     rec0 = candidates[0]
     uses_auc = val_has_anomalies(dataset, rec0["n_val"], rec0["seed"])
@@ -166,10 +147,10 @@ def select_for_dataset(dataset: str, candidates: list[dict]) -> dict:
         rows.append(row)
 
     if uses_auc:
-        winner = max(rows, key=lambda r: r["val_roc_auc"])          # higher AUC better
+        winner = max(rows, key=lambda r: r["val_roc_auc"])          # higher is better
         winner_value = winner["val_roc_auc"]
     else:
-        winner = min(rows, key=lambda r: r["best_val_loss"])        # lower val score better
+        winner = min(rows, key=lambda r: r["best_val_loss"])        # lower is better
         winner_value = winner["best_val_loss"]
 
     winner_rec = next(r for r in candidates if r["run_name"] == winner["run_name"])
@@ -189,7 +170,7 @@ def select_for_dataset(dataset: str, candidates: list[dict]) -> dict:
 
 
 def best_classical(dataset: str, classical: list[dict]) -> dict | None:
-    """Best classical baseline for context = highest TEST ROC-AUC for the dataset."""
+    """Find the strongest classical baseline, for comparison."""
     if not classical:
         return None
     best = max(classical, key=lambda r: r["test_metrics"]["roc_auc"])
@@ -202,8 +183,7 @@ def best_classical(dataset: str, classical: list[dict]) -> dict | None:
     }
 
 
-# ─── Report ──────────────────────────────────────────────────────────────────
-
+# Report
 def _fmt(metrics: dict, keys=("roc_auc", "precision", "recall", "f1", "accuracy")) -> str:
     return " | ".join(f"{metrics[k]:.4f}" for k in keys)
 
@@ -249,7 +229,7 @@ def write_report(selection: dict) -> None:
                 "|---|--------|-------------------------|--------------|",
             ]
             for r in sorted(sel["candidates"], key=lambda x: x["m"]):
-                star = " ✅" if r["run_name"] == winner["run_name"] else ""
+                star = " (selected)" if r["run_name"] == winner["run_name"] else ""
                 lines.append(
                     f"| {r['m']}{star} | {r['params']} | {r['val_roc_auc']:.4f} | "
                     f"{r['test_roc_auc']:.4f} |"
@@ -260,7 +240,7 @@ def write_report(selection: dict) -> None:
                 "|---|--------|---------------------------|--------------|",
             ]
             for r in sorted(sel["candidates"], key=lambda x: x["m"]):
-                star = " ✅" if r["run_name"] == winner["run_name"] else ""
+                star = " (selected)" if r["run_name"] == winner["run_name"] else ""
                 lines.append(
                     f"| {r['m']}{star} | {r['params']} | {r['best_val_loss']:.5f} | "
                     f"{r['test_roc_auc']:.4f} |"
@@ -305,8 +285,7 @@ def write_report(selection: dict) -> None:
     REPORT_PATH.write_text("\n".join(lines), encoding="utf-8")
 
 
-# ─── Main ──────────────────────────────────────────────────────────────────
-
+# Main
 def main() -> None:
     ap = argparse.ArgumentParser(description="Select the best QAE compression point.")
     ap.add_argument("--no-report", action="store_true", help="skip writing the summary")

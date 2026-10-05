@@ -62,7 +62,7 @@ autoencoder is likewise non-causal.
 |---|---|---|---|---|---|
 | Encoder ansatz and swap-test model, feasibility probe | `src/qae_timing_probe.py` | **Adapted from** the Classiq "Quantum Autoencoder" notebook | The `encoder_ansatz` qfunc as published: RY rotations on every qubit, linear-chain CX entanglers, `trash.len` layers, a final RY on each trash qubit, parameter count `n × trash + trash`; and the structure of the swap-test `main` model | Data loader replaced: amplitude encoding via `inplace_prepare_amplitudes` in place of the notebook's `angle_encoding`. The timing instrumentation, window sampling, zero-norm guard and reporting were written for this project | Classiq library: MIT |
 | Encoder ansatz, Classiq build | `src/qae_classiq.py` | **Generalised from** the same notebook ansatz | The idea of a repeated rotation-and-entangler block followed by a final rotation layer on the trash qubits | RZ rotations added alongside RY; circular CX entanglement, closing the ring with `CX(n-1, 0)`, in place of the linear chain; encoder depth `n_layers` decoupled from the trash-qubit count; parameter count and ordering changed to `n_layers × n × 2 + trash × 2`; amplitude encoding in place of angle encoding | Classiq library: MIT |
-| Local statevector QAE | `src/models/qae.py` | **Original.** PyTorch and NumPy; imports no Classiq code | Nothing copied | Amplitude preparation, the differentiable statevector encoder, and both score modes (trash fidelity and reconstruction) written for this project. Verified against Classiq's own statevector simulator to a maximum absolute difference of 6 × 10⁻¹⁶ | N/A — original |
+| Local statevector QAE | `src/models/qae.py` | **Original.** PyTorch and NumPy; imports no Classiq code. The gate application follows the published qubit-wise statevector update (see Method references below) | Nothing copied | Amplitude preparation, the differentiable statevector encoder, and both score modes (trash fidelity and reconstruction) written for this project. Verified against Classiq's own statevector simulator to a maximum absolute difference of 6 × 10⁻¹⁶ | N/A — original |
 | Swap test | `src/qae_classiq.py`, `src/qae_timing_probe.py` | Classiq SDK built-in `swap_test` | Library function call only | — | Classiq SDK |
 | QAE training, verification, sweeps and selection | `src/train_qae.py`, `src/verify_qae.py`, `scripts/run_score_mode_comparison.py`, `scripts/run_qae_all.py`, `scripts/shotcheck_canonical.py`, `scripts/select_best_qae.py` | Original | — | Written for this project | N/A |
 
@@ -80,6 +80,14 @@ generalises it — different gate set, different entanglement topology, depth de
 the trash count, different parameter count and ordering — and `src/models/qae.py`, which is
 what trains and scores, is an independent PyTorch implementation with no Classiq code in
 it at all.
+
+The simulation method in `src/models/qae.py` — reshape the statevector so the target
+qubit is its own axis, contract the 2 × 2 gate against that axis, apply CX as a
+precomputed basis permutation — is the standard qubit-wise update, the same technique
+used by TorchQuantum and PennyLane's `default.qubit` device and described in tutorial
+form by McGuffin, Robert and Ikeda. Those sources informed the technique only; no code
+from any of them appears in the file, which is why it is classified as original above.
+The references are listed under Method references.
 
 ---
 
@@ -103,6 +111,20 @@ it at all.
 - Classiq Technologies, "Quantum Autoencoder," Classiq documentation and
   `classiq-library`, `algorithms/QML/quantum_autoencoder/quantum_autoencoder.ipynb` — the
   minimal ansatz and swap-test objective this project's encoder generalises.
+
+**Local statevector simulation** (`src/models/qae.py`)
+
+- H. Wang, Y. Ding, J. Gu, Z. Li, Y. Lin, D. Z. Pan, F. T. Chong and S. Han, "QuantumNAS:
+  noise-adaptive search for robust quantum circuits," *IEEE HPCA*, 2022 — the TorchQuantum
+  framework, <https://github.com/mit-han-lab/torchquantum>: batched statevector simulation
+  in PyTorch with gates applied by einsum contraction, the approach this file follows.
+- V. Bergholm et al., "PennyLane: automatic differentiation of hybrid quantum-classical
+  computations," arXiv:1811.04968, 2018 — the `default.qubit` device applies gates by
+  contracting the gate matrix against the target-qubit axis of the reshaped state, with
+  the same RY and RZ matrix forms used here, and treats CNOT as a basis permutation.
+- M. J. McGuffin, J.-M. Robert and K. Ikeda, "How to write a simulator for quantum
+  circuits from scratch: a tutorial," arXiv:2506.08142, 2025 — the qubit-wise
+  multiplication update and controlled-gate handling, in tutorial form.
 
 **LSTM-AE**
 

@@ -18,4 +18,6 @@ dependencies:
   - pip:
       - torch>=2.0
       - wfdb>=4.1
-      - classiq==1.17.0
+      # The reported results were produced with classiq 1.17.0, which Classiq no
+      # longer support. Checked on 3 August 2026 with 1.23.0. See INSTRUCTIONS.md.
+      - classiq>=1.23.0

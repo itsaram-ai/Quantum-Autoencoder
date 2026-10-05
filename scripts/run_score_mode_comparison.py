@@ -1,23 +1,21 @@
-"""Point 2 — swap-test (trash) vs reconstruction scoring comparison (RESUMABLE).
+"""Train the reported quantum runs, in both scoring modes.
 
-Runs BOTH QAE score modes at the canonical depth ``n_layers=3`` across each dataset's
-compression sweep, then rebuilds the master table and writes the comparison report.
-No new model code — this only *uses* the existing ``--score-mode {trash,reconstruction}``
-(``src/models/qae.py``). Engine exactness vs Classiq was already verified bit-identical
-(Step-1, L1 & L4), so every run here is OFFLINE: ``verify=False, resource=False``.
+There are two ways to score a window with this model. One reads the trash register
+directly. The other encodes the window, discards the trash, decodes again and
+compares the result against the input. This script trains both, at the reported
+circuit depth, across each dataset's compression sweep, so the two can be compared
+fairly.
 
-Run (in the quantum-ae conda env):
-    conda run -n quantum-ae python scripts/run_score_mode_comparison.py
-    conda run -n quantum-ae python scripts/run_score_mode_comparison.py --dataset mimic4
-    conda run -n quantum-ae python scripts/run_score_mode_comparison.py --report-only
+It adds no new model code; both modes already exist in ``models/qae.py``. Every run
+here is offline, because the local engine has already been checked against Classiq.
 
-Resumability: a finished run is detected by its ``{run}_history.json`` and skipped, so
-the batch is safe to Ctrl-C / re-run. Seed 42, full splits, ``n_seeds`` and threshold
-rules exactly as the configs specify (no subsampling — same train/val/test as baselines).
+The full splits are used, with the seed and settings the config files specify, so
+these runs are directly comparable with the classical baselines. Each mode gets its
+own run name, so neither can overwrite the other.
 
-Run-name scheme (never overwrites an existing run with a different mode):
-  * trash mode       -> ``qae_{ds}_m{m}_L3``       (matches the existing canonical names)
-  * reconstruction   -> ``qae_{ds}_m{m}_L3_recon``
+It can be stopped and restarted. A run that has already finished is skipped.
+
+    python scripts/run_score_mode_comparison.py --no-report
 """
 
 from __future__ import annotations
@@ -38,7 +36,7 @@ CANONICAL_N_LAYERS = 3
 RESULTS_DIR = ROOT / "results"
 REPORT_PATH = ROOT / "docs" / "summaries" / "swaptest_vs_reconstruction.md"
 
-# (config path, dataset key, m_sweep) — m_sweep matches the YAML configs.
+# The sweep points, matching the config files.
 DATASETS = [
     ("src/config/qae_mitbih.yaml", "mitbih", [5, 6, 7]),
     ("src/config/qae_mimic4.yaml", "mimic4", [3, 4, 5, 6]),
@@ -56,8 +54,6 @@ def _fmt_dur(seconds: float) -> str:
     mnt, sec = divmod(rem, 60)
     return f"{h:d}h{mnt:02d}m{sec:02d}s" if h else f"{mnt:d}m{sec:02d}s"
 
-
-# ─── Stage 1: run the grid (resumable) ───────────────────────────────────────
 
 def run_grid(only_dataset: str, force: bool) -> None:
     datasets = [d for d in DATASETS if only_dataset in ("all", d[1])]
@@ -95,10 +91,8 @@ def run_grid(only_dataset: str, force: bool) -> None:
         print(f"\nGrid complete in {_fmt_dur(time.perf_counter() - t0)}.")
 
 
-# ─── Stage 2: report ─────────────────────────────────────────────────────────
-
 def _load_cell(dataset: str, m: int, suffix: str) -> dict | None:
-    """Load one cell's TEST metrics (accuracy backfilled from confusion if absent)."""
+    """Load one run's test metrics from disk."""
     rn = run_name_for(dataset, m, suffix)
     mp = RESULTS_DIR / f"{rn}_metrics.json"
     if not mp.exists():
@@ -109,17 +103,16 @@ def _load_cell(dataset: str, m: int, suffix: str) -> dict | None:
     return metrics
 
 
-NEAR_CHANCE = 0.55  # an operating point below this is not usefully detecting anything
+NEAR_CHANCE = 0.55  # below this a model is not really detecting anything
 
 
 def _finding(cells: list[dict]) -> str:
-    """Honest per-dataset narrative anchored on the USABLE operating point.
+    """Summarise which scoring mode wins, judged at the point where either works.
 
-    Averaging ROC-AUC across the whole m-sweep is misleading: at the tighter
-    bottlenecks the QAE over-compresses and BOTH modes collapse below chance (the
-    over-compression cliff), so those points carry no signal and their trash-vs-recon
-    differences are noise. We therefore report the winner at the best operating point
-    (highest single-mode AUC in the sweep) and separately flag any collapsed configs.
+    Averaging across the whole sweep would mislead. At the tighter bottlenecks the
+    model over compresses and both modes fall to chance, so the difference between
+    them there is noise rather than evidence. The comparison is therefore made at the
+    best operating point, and the collapsed settings are flagged separately.
     """
     pairs = [(c["m"], c["trash"], c["recon"]) for c in cells
              if c["trash"] and c["recon"]]
@@ -211,8 +204,7 @@ def write_report(only_dataset: str) -> None:
     print(f"Wrote {REPORT_PATH.relative_to(ROOT)}")
 
 
-# ─── Main ─────────────────────────────────────────────────────────────────────
-
+# Main
 def main() -> None:
     ap = argparse.ArgumentParser(description="QAE swap-test vs reconstruction comparison.")
     ap.add_argument("--dataset", choices=["mitbih", "mimic4", "all"], default="all")

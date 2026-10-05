@@ -1,19 +1,18 @@
-"""WP3 overnight runner — build, train, and validate the full QAE sweep, RESUMABLE.
+"""The original overnight runner for the whole quantum sweep.
 
-Single command (in the quantum-ae conda env):
-    conda run -n quantum-ae python scripts/run_qae_all.py
+It works through five stages in turn: check the local engine against Classiq, measure
+the circuit sizes, train every configuration, re-score the best one by measurement,
+and write the resource table.
 
-Stages (all resumable — safe to Ctrl-C / sleep the laptop and re-run):
-  1. verify   — local statevector engine vs Classiq ground truth, once per dataset (cloud).
-  2. resource — synthesise each (dataset, m, bound) once for the depth/width table (cached).
-  3. sweep    — train every m-config on both datasets LOCALLY (minutes); skips done runs.
-  4. shotcheck— 4096-shot swap-test on the BEST config over a test subset (cloud; the slow
-                part). Per-window circuits cached; partial scores persisted.
-  5. table    — consolidate the QAE resource table to results/qae_resource_table.csv.
+This was superseded for training by ``run_score_mode_comparison.py``, which names its
+runs the way the reported ones are named. This script's sweep stage still uses the
+older names, so running it produces a parallel set of results rather than reproducing
+the reported ones. Its resource stage is still the way that table is built.
 
-Resumability: a finished training run is detected by its {run}_history.json; resource
-syntheses and per-window swap-test syntheses are cached on disk; shot scores persist with
-NaN sentinels. The ONLY requirement to finish is that the laptop stays awake.
+Every stage can be stopped and restarted. Finished training runs, synthesised
+circuits and partial scores are all kept, so it resumes where it left off.
+
+    python scripts/run_qae_all.py --dataset all --skip-shotcheck
 """
 
 from __future__ import annotations
@@ -61,7 +60,7 @@ def log(msg: str) -> None:
     print(f"[{_ts()}] {msg}", flush=True)
 
 
-# ─── Stage 3: train sweep ───────────────────────────────────────────────────────
+# Training the sweep.
 
 def sweep_dataset(cfg_path: str, force: bool, start_idx: int, total: int) -> tuple[dict, list[str]]:
     cfg = load_cfg(cfg_path)
@@ -100,7 +99,7 @@ def best_run(res_dir: Path, runs: list[str]) -> tuple[str, float]:
     return best, best_auc
 
 
-# ─── Stage 4: shot-based swap-test check on the best config ─────────────────────
+# Re-scoring the best configuration by measurement rather than calculation.
 
 def shot_check(cfg: dict, run_name: str, force: bool,
                n_sub_override=None, out_suffix: str = "") -> None:
@@ -173,7 +172,7 @@ def shot_check(cfg: dict, run_name: str, force: bool,
           f"| full-test statevector AUC={sv_metrics['roc_auc']:.4f}")
 
 
-# ─── Stage 5: resource table ────────────────────────────────────────────────────
+# Collecting the circuit sizes into one table.
 
 def write_resource_table(cache_dir: Path, out_csv: Path) -> None:
     rows = []
@@ -192,8 +191,7 @@ def write_resource_table(cache_dir: Path, out_csv: Path) -> None:
     print(f"[table] wrote {out_csv}")
 
 
-# ─── Main ─────────────────────────────────────────────────────────────────────
-
+# Main
 def main() -> None:
     ap = argparse.ArgumentParser(description="QAE full sweep runner (resumable).")
     ap.add_argument("--dataset", choices=["mitbih", "mimic4", "all"], default="all",

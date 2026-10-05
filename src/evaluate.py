@@ -1,19 +1,19 @@
-"""Shared anomaly-detection scoring and evaluation (plan section 5).
+"""The one scoring path, shared by all three models.
 
-This module is the SINGLE scoring path for every model in the project — the
-LSTM-AE, the TCN-AE and the QAE are all scored by literally the same code, which
-is the strongest fairness guarantee. Keep it model-agnostic:
+The LSTM autoencoder, the temporal convolutional autoencoder and the quantum
+autoencoder are all scored by this same code. That is what makes the comparison
+between them fair: any difference in the results comes from the models, never from
+how they were measured. Nothing here should be made specific to one model.
 
-  - ``compute_recon_scores`` works for any torch ``nn.Module`` that returns
-    ``(reconstruction, latent)``; the QAE (not an nn.Module) instead produces its
-    own per-window scores and feeds them straight into ``select_threshold`` /
-    ``classification_metrics``.
+The protocol is the same for all three. Each window gets a score, where a higher
+score means a worse fit and therefore a more likely anomaly. ROC-AUC is the primary
+measure, because it does not depend on where the decision threshold is put. The
+threshold itself is chosen on validation data only, never on test, and the test
+metrics are then reported at that threshold.
 
-The locked protocol:
-  * Score  = per-window mean reconstruction MSE (higher = more anomalous).
-  * ROC-AUC = primary, threshold-free metric.
-  * Threshold chosen on VALIDATION ONLY (max-F1, or percentile of normal-val
-    scores), then precision/recall/F1 reported on TEST at that threshold.
+The two classical models produce their scores through ``compute_recon_scores``. The
+quantum model works differently, so it produces its own scores and passes them
+straight to the threshold selection and metrics below.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from sklearn.metrics import (
 )
 
 
-# ─── Scoring ────────────────────────────────────────────────────────────────
+# Scoring.
 
 @torch.no_grad()
 def compute_recon_scores(
@@ -49,22 +49,7 @@ def compute_recon_scores(
     device: str,
     batch_size: int = 1024,
 ) -> np.ndarray:
-    """Per-window reconstruction MSE for a reconstruction autoencoder.
-
-    Parameters
-    ----------
-    model : nn.Module
-        Returns ``(reconstruction, latent)`` from a ``(B, T, C)`` input.
-    x_seq : torch.Tensor, shape ``(N, T, C)``
-        Input windows (on CPU; moved to *device* in batches).
-    device : str
-    batch_size : int
-
-    Returns
-    -------
-    np.ndarray, shape ``(N,)``
-        Mean squared error over ``T*C`` for each window.
-    """
+    """Score each window by how badly the model rebuilds it, working in batches."""
     model.eval()
     scores = np.empty(x_seq.shape[0], dtype=np.float64)
     for start in range(0, x_seq.shape[0], batch_size):
@@ -75,7 +60,7 @@ def compute_recon_scores(
     return scores
 
 
-# ─── Threshold selection (validation only) ──────────────────────────────────
+# Choosing the decision threshold. This uses validation data only, never test.
 
 def select_threshold(
     val_scores: np.ndarray,
@@ -83,21 +68,13 @@ def select_threshold(
     rule: str = "max_f1",
     percentile: float = 95.0,
 ) -> tuple[float, str]:
-    """Choose an operating threshold from validation scores only.
+    """Pick the score above which a window is called anomalous.
 
-    Rules
-    -----
-    ``max_f1``      : threshold maximising F1 on the labelled validation set.
-    ``percentile``  : the ``percentile``-th percentile of the *normal* validation
-                      scores (the only viable rule when val has no anomalies).
-
-    If ``max_f1`` is requested but validation has no positive (anomaly) examples,
-    falls back to ``percentile`` with a warning, so the same default rule is safe
-    on the anomaly-free MIMIC-IV validation split.
-
-    Returns
-    -------
-    (threshold, rule_used)
+    There are two rules. Where the validation data contains anomalies, the threshold
+    that gives the best F1 on it is used. Where it does not, as on MIMIC-IV, the only
+    workable rule is to take a high percentile of the normal scores and treat
+    anything beyond it as unusual. Asking for the first rule without any anomalies to
+    fit it to falls back to the second, with a warning.
     """
     n_pos = int(np.sum(val_labels == 1))
     if rule == "max_f1" and n_pos == 0:
@@ -110,7 +87,7 @@ def select_threshold(
 
     if rule == "max_f1":
         precisions, recalls, thresholds = precision_recall_curve(val_labels, val_scores)
-        # precision_recall_curve returns len(thresholds) = len(precisions) - 1
+        # There is one fewer threshold than there are precision values.
         f1s = 2 * precisions[:-1] * recalls[:-1] / (precisions[:-1] + recalls[:-1] + 1e-12)
         best = int(np.argmax(f1s))
         return float(thresholds[best]), "max_f1"
@@ -122,14 +99,13 @@ def select_threshold(
     raise ValueError(f"Unknown threshold rule: {rule!r}")
 
 
-# ─── Metrics ────────────────────────────────────────────────────────────────
+# Metrics.
 
 def accuracy_from_confusion(confusion: dict) -> float:
-    """Accuracy = (tp+tn)/(tp+tn+fp+fn) from a saved confusion block (guard /0 -> 0.0).
+    """Work out accuracy from a saved confusion matrix.
 
-    Used both inside ``classification_metrics`` and to backfill ``accuracy`` for old
-    runs whose ``{run}_metrics.json`` predates this column (every metrics file already
-    stores ``confusion``), so the master table fills the column without retraining.
+    Kept separate so that runs saved before accuracy was recorded can have it filled
+    in from the confusion matrix they already store, without retraining anything.
     """
     tp = int(confusion.get("tp", 0))
     tn = int(confusion.get("tn", 0))
@@ -142,7 +118,7 @@ def accuracy_from_confusion(confusion: dict) -> float:
 def classification_metrics(
     scores: np.ndarray, labels: np.ndarray, threshold: float
 ) -> dict:
-    """ROC-AUC (threshold-free) plus precision/recall/F1/accuracy at *threshold*."""
+    """Return ROC-AUC, which needs no threshold, and the metrics that do need one."""
     preds = (scores >= threshold).astype(int)
     tp = int(np.sum((preds == 1) & (labels == 1)))
     tn = int(np.sum((preds == 0) & (labels == 0)))
@@ -171,10 +147,7 @@ def evaluate_reconstruction(
     percentile: float = 95.0,
     batch_size: int = 1024,
 ) -> dict:
-    """Full reconstruction-AE evaluation: scores -> threshold (val) -> metrics (test).
-
-    Returns a dict with metrics, the chosen threshold/rule, and both score arrays.
-    """
+    """Score both splits, choose the threshold on validation, report on test."""
     val_scores = compute_recon_scores(model, val_seq, device, batch_size)
     test_scores = compute_recon_scores(model, test_seq, device, batch_size)
     threshold, rule_used = select_threshold(val_scores, val_labels, rule, percentile)
@@ -187,16 +160,16 @@ def evaluate_reconstruction(
     }
 
 
-# ─── Persistence ────────────────────────────────────────────────────────────
+# Saving the results.
 
 def plot_score_hist(
     test_scores: np.ndarray, test_labels: np.ndarray, threshold: float,
     path: Path, title: str, score_label: str = "reconstruction MSE",
 ) -> None:
-    """Histogram of normal vs anomaly test scores with the threshold marked.
+    """Draw the score distributions of normal and anomalous windows, with the threshold.
 
-    ``score_label`` sets the x-axis label; it defaults to ``"reconstruction MSE"`` so
-    the classical baselines are byte-identical, and the QAE passes ``"1 - fidelity"``.
+    The quantum model passes its own axis label, because its score means something
+    different from the classical one.
     """
     plt.figure(figsize=(7, 4))
     normal = test_scores[test_labels == 0]
@@ -223,10 +196,9 @@ def save_eval_outputs(
     test_labels: np.ndarray,
     title: str | None = None,
 ) -> dict:
-    """Persist scores, ROC-curve data, score histogram and a metrics JSON.
+    """Write out the scores, the ROC curve, the histogram and the metrics.
 
-    Files are named ``{stem}_*`` so different experiment runs never overwrite each
-    other. Returns the metrics dict (also written to ``{stem}_metrics.json``).
+    Everything is named after the run, so one run never overwrites another.
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -248,11 +220,12 @@ def save_eval_outputs(
 
 
 def rebuild_master_table(results_dir: Path, csv_name: str = "master_results.csv") -> Path:
-    """Regenerate the master results table from every ``*_history.json`` present.
+    """Rebuild the results table from the per run files on disk.
 
-    Rebuilding (rather than appending) keeps one row per run, a stable schema, and
-    automatically includes runs trained before a schema change. The per-run
-    ``{run}_history.json`` + ``{run}_metrics.json`` are the source of truth.
+    It is rebuilt from scratch every time rather than appended to. That keeps one row
+    per run, keeps the columns consistent, and means a run saved before a column
+    existed still appears with that column filled in. The per run files are the
+    record; this table is only a convenient view of them.
     """
     results_dir = Path(results_dir)
     fields = [
@@ -277,8 +250,8 @@ def rebuild_master_table(results_dir: Path, csv_name: str = "master_results.csv"
             "model": cfg.get("model_name", "lstm_ae"),
             "dataset": cfg.get("dataset", ""),
             "roc_auc": round(metrics["roc_auc"], 4),
-            # Backfill accuracy for runs trained before this column existed: every
-            # metrics.json already stores `confusion`, so no retraining is needed.
+            # Older runs did not record accuracy, but they all recorded the
+            # confusion matrix, so it can be worked out from that instead.
             "accuracy": round(
                 metrics.get("accuracy", accuracy_from_confusion(metrics.get("confusion", {}))),
                 4,
@@ -297,18 +270,17 @@ def rebuild_master_table(results_dir: Path, csv_name: str = "master_results.csv"
             "seed": cfg.get("seed", ""),
             "device": hist.get("device_name", ""),
         })
-    # Shot-based swap-test validation rows. The shot-check writes only
-    # ``{run}_shotcheck_metrics.json`` (no history of its own), so pull the model
-    # config from the parent run's history and emit a clearly-labelled row. This keeps
-    # the cloud shot AUC in the same master table as the statevector results, and
-    # survives future rebuilds. ``device`` records the cloud backend, shots and the
-    # (sub-sampled) window count so the row is never mistaken for a full-test row.
+    # The shot based checks go in the same table, so the measured and the calculated
+    # results can be read side by side. They have no training history of their own,
+    # so their settings are taken from the run they were checking. The device column
+    # records the backend, the shot count and how many windows were used, so one of
+    # these rows can never be mistaken for a full test result.
     for sc_path in sorted(results_dir.glob("*_shotcheck_metrics.json")):
         base = sc_path.name[: -len("_shotcheck_metrics.json")]
         hist_path = results_dir / f"{base}_history.json"
         if not hist_path.exists():
-            # Larger-subset shot-checks are named "{parent}_n{N}_shotcheck"; fall back
-            # to the parent run's history so the row still lands in the table.
+            # A check run on a different number of windows carries that count in its
+            # name, so strip it off to find the run it came from.
             parent = re.sub(r"_n\d+$", "", base)
             hist_path = results_dir / f"{parent}_history.json"
             if not hist_path.exists():

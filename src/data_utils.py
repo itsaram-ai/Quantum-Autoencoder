@@ -1,24 +1,14 @@
-"""Shared data-loading utilities for the classical autoencoder baselines.
+"""Shared data loading, so all three models read exactly the same inputs.
 
-Single source of truth for three things, so that the LSTM-AE, the TCN-AE and the
-QAE all consume *identical* inputs:
+This is the single place that knows where the prepared arrays live, how a flat
+window vector maps back to time and channels, and how to load one split.
 
-  1. Where the processed arrays produced by ``prepare_data.py`` live.
-  2. How a flattened window vector maps back to a ``(time, channel)`` sequence.
-  3. Loading a named split (normalised or raw) with its labels.
-
-Critical detail — flatten order
---------------------------------
-``prepare_data.py`` flattens each window **channel-major**::
-
-    MIT-BIH : vec = concat([ch0 over 128 t, ch1 over 128 t])         # (256,)
-              see src/prepare_data.py lines 382-383
-    MIMIC-IV: vec = concat([ch0_ds, ch1_ds, ch2_ds, ch3_ds]) (32 ea) # (128,)
-              see src/prepare_data.py lines 438-444
-
-Therefore the correct inverse is ``reshape(C, T).transpose() -> (T, C)``.
-A naive ``reshape(T, C)`` would interleave timesteps and silently scramble the
-sequence the recurrent model sees. ``verify_data.py`` confirms this empirically.
+The flatten order matters. ``prepare_data.py`` stores each window one channel at a
+time: the whole of the first channel, then the whole of the second, and so on. The
+only correct way back is therefore to reshape into channels first and then swap the
+axes. Reshaping into time steps first would look plausible and quietly interleave
+the channels, which would scramble the sequence the model sees without raising an
+error. ``verify_data.py`` checks this on the real arrays.
 """
 
 from __future__ import annotations
@@ -27,12 +17,11 @@ from pathlib import Path
 
 import numpy as np
 
-# ─── Locations ──────────────────────────────────────────────────────────────
 ROOT = Path(__file__).resolve().parent.parent
 PROCESSED_DIR = ROOT / "data" / "processed"
 
-# ─── Per-dataset geometry ───────────────────────────────────────────────────
-# n_channels (C) and win (T) define the (T, C) sequence shape the models use.
+# The shape of a window in each dataset: how many channels, how many samples per
+# channel, and the length of the flat vector the two multiply out to.
 DATASETS: dict[str, dict] = {
     "mitbih": {
         "n_channels": 2,
@@ -50,19 +39,7 @@ DATASETS: dict[str, dict] = {
 
 
 def windows_to_sequences(windows: np.ndarray, dataset: str) -> np.ndarray:
-    """Convert flat channel-major window vectors to ``(N, T, C)`` sequences.
-
-    Parameters
-    ----------
-    windows : np.ndarray, shape ``(N, vec_dim)``
-        Flattened window vectors as written by ``prepare_data.py``.
-    dataset : {"mitbih", "mimic4"}
-
-    Returns
-    -------
-    np.ndarray, shape ``(N, T, C)``, float32
-        Time-major sequences suitable for ``nn.LSTM(batch_first=True)``.
-    """
+    """Turn flat window vectors back into sequences the recurrent models can read."""
     cfg = DATASETS[dataset]
     c, t = cfg["n_channels"], cfg["win"]
     if windows.shape[1] != cfg["vec_dim"]:
@@ -70,23 +47,15 @@ def windows_to_sequences(windows: np.ndarray, dataset: str) -> np.ndarray:
             f"{dataset}: expected vec_dim={cfg['vec_dim']}, got {windows.shape[1]}"
         )
     n = windows.shape[0]
-    # channel-major (N, C, T) -> swap last two axes -> (N, T, C)
+    # Split into channels first, then swap so time runs down the middle axis.
     return windows.reshape(n, c, t).transpose(0, 2, 1).astype(np.float32, copy=False)
 
 
 def load_split(dataset: str, split: str, raw: bool = False):
-    """Load one processed split.
+    """Load one split and its labels.
 
-    Parameters
-    ----------
-    dataset : {"mitbih", "mimic4"}
-    split   : {"train", "val", "test"}
-    raw     : if True load the unnormalised ``*_windows_raw.npy`` (QAE path);
-              otherwise the z-score normalised ``*_windows.npy`` (classical path).
-
-    Returns
-    -------
-    (windows, labels) : (np.ndarray (N, vec_dim) float32, np.ndarray (N,) int)
+    Set ``raw`` to read the unscaled copy, which is what the quantum model uses. The
+    classical models read the scaled copy.
     """
     suffix = "_windows_raw.npy" if raw else "_windows.npy"
     windows = np.load(PROCESSED_DIR / f"{dataset}_{split}{suffix}")

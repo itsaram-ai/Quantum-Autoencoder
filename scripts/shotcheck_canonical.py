@@ -1,26 +1,21 @@
-"""Canonical QAE shot-check — validate the BLESSED config per dataset against the
-4096-shot swap test on the Classiq cloud, WITHOUT retraining anything.
+"""Re-score the selected configurations by measurement rather than calculation.
 
-Why this script exists
-----------------------
-``run_qae_all.py`` still names its sweep/shot-check runs ``qae_{dataset}_m{m}``
-(the LEGACY pre-n_layers convention). Running it would retrain a fresh sweep and
-shot-check the wrong runs — and for MIMIC, where every config sits at chance, it
-would pick an essentially random ``m``. This driver shot-checks exactly the
-canonical ``qae_{dataset}_m{m}_L{n_layers}`` runs already on disk (the ones in the
-dissertation), reusing their trained checkpoints. No training happens here.
+Every reported score is worked out exactly from the simulated state. A real quantum
+computer cannot do that; it has to run the circuit many times and count the results,
+which introduces sampling noise. This script repeats the scoring that way, using the
+Classiq cloud, to show the findings survive being measured.
 
-Run (quantum-ae conda env)
------------------------------
-    conda run -n quantum-ae python scripts/shotcheck_canonical.py                # both datasets
-    conda run -n quantum-ae python scripts/shotcheck_canonical.py --dataset mitbih
-    conda run -n quantum-ae python scripts/shotcheck_canonical.py --dataset mimic4
+Nothing is retrained. It reads the trained models already on disk and re-scores them.
+The companion script ``run_qae_all.py`` is not used for this, because it names its
+runs under an older convention and would train a fresh set rather than checking the
+reported ones.
 
-Resumable: per-window circuits and partial scores persist to disk — Ctrl-C and
-re-run to continue from where it stopped. Re-running after completion is a no-op
-(pass --force to redo). Needs Classiq cloud auth and the laptop kept awake;
-~1.5 h/dataset (200 windows x 4096 shots). Progress prints a per-window line with
-elapsed time and a running ETA.
+It takes about an hour and a half per dataset and needs a Classiq account. It can be
+stopped and restarted: finished circuits and partial scores are kept, so it picks up
+where it left off. ``--subset`` runs fewer windows and writes under a different name,
+so the reported output cannot be overwritten.
+
+    python scripts/shotcheck_canonical.py --dataset mitbih
 """
 
 from __future__ import annotations
@@ -33,12 +28,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-# Reuse the exact shot-check implementation + helpers from the overnight runner.
+# The measurement code itself lives in the other runner; only the choice of which
+# runs to check differs here.
 from run_qae_all import CONFIGS, _fmt_dur, load_cfg, log, shot_check  # noqa: E402
 
 
 def canonical_run_name(cfg: dict) -> str:
-    """Blessed run name = qae_{dataset}_m{coded_qubits}_L{n_layers}, from the YAML.
+    """Work out the name of the reported run for a dataset, from its config file.
 
     Derived from the config (not hard-coded) so it always tracks the blessed
     bottleneck/capacity if the YAML defaults change.
@@ -69,7 +65,7 @@ def main() -> None:
 
     res_dir = ROOT / "results"
 
-    # Up-front plan banner so the terminal shows exactly what will run.
+    # Print the plan first, so it is clear what is about to happen.
     print("=" * 74)
     log("CANONICAL QAE SHOT-CHECK (no retrain)")
     for p in configs:

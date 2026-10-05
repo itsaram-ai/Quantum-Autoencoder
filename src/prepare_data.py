@@ -1,15 +1,24 @@
-"""
-Data preparation pipeline for the Quantum Autoencoder ICU anomaly detection project.
+"""Turn the raw PhysioNet recordings into the arrays every model reads.
 
-Produces fixed-length window vectors suitable for amplitude encoding:
-  MIT-BIH  : 2 channels × 128 samples        → 256-dim (8 qubits)
-  MIMIC-IV : 4 channels × 32 samples (ds128) → 128-dim (7 qubits)
+The pipeline reads each recording, filters out the parts that are too noisy or too
+flat to be useful, cuts what remains into fixed length windows, and splits the
+records between training, validation and test so that no patient appears in more
+than one split. MIMIC-IV has no anomaly labels of its own, so synthetic faults are
+injected into its test windows.
 
-Outputs saved to data/processed/:
-  {dataset}_{split}_windows.npy   – z-score normalised (classical path)
-  {dataset}_{split}_windows_raw.npy – unnormalised (QAE path)
-  {dataset}_{split}_labels.npy    – 0=normal, 1=anomaly
-  scaler_{dataset}.pkl            – fitted StandardScaler
+Window sizes are chosen so each one fits a whole number of qubits. MIT-BIH gives two
+channels of 128 samples, which is 256 values in total. MIMIC-IV gives four channels
+of 32 samples, which is 128.
+
+Every split is written out twice. One copy is scaled per channel, which the two
+classical models read. The other is left in its original units, which the quantum
+model reads, because it scales each window by its own length and so needs to see the
+true size of one channel against another. The labels and the fitted scalers are
+written alongside.
+
+Takes about 45 minutes. Needs no graphics card.
+
+    python src/prepare_data.py
 """
 
 import os
@@ -25,13 +34,12 @@ from tqdm import tqdm
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)
 
-# ─── Paths ────────────────────────────────────────────────────────────────────
 ROOT = Path(__file__).resolve().parent.parent
 MITBIH_DIR = ROOT / "data" / "raw" / "mitbih" / "mit-bih-arrhythmia-database-1.0.0"
 MIMIC4_DIR = ROOT / "data" / "raw" / "mimic4" / "0.1.0" / "waves"
 PROCESSED_DIR = ROOT / "data" / "processed"
 
-# ─── Constants ────────────────────────────────────────────────────────────────
+# Settings. Everything the pipeline needs is fixed here rather than passed in.
 SEED = 42
 
 # MIT-BIH
@@ -40,7 +48,7 @@ MITBIH_WIN = 128           # samples per channel
 MITBIH_VEC_DIM = 256       # 2 ch × 128 → 8 qubits
 MITBIH_TRAIN_STRIDE = 1
 MITBIH_TEST_STRIDE = 64
-MITBIH_MAX_WIN_TRAIN = 20_000   # cap per record (stride-1 → too many otherwise)
+MITBIH_MAX_WIN_TRAIN = 20_000   # per record, or a stride of one gives far too many
 
 # MIMIC-IV
 MIMIC4_FS_BASE = 62.4725   # Hz returned by wfdb smooth_frames=True
@@ -48,13 +56,14 @@ MIMIC4_FS_TARGET = 125     # Hz target after resampling
 MIMIC4_WIN = 128           # samples per channel at 125 Hz (before ds)
 MIMIC4_WIN_DS = 32         # samples per channel after downsampling
 MIMIC4_VEC_DIM = 128       # 4 ch × 32 → 7 qubits
-MIMIC4_N_RECORDS = None         # None => use ALL eligible records (was 20)
+MIMIC4_N_RECORDS = None         # use every eligible record
 MIMIC4_TRAIN_STRIDE = 1
 MIMIC4_TEST_STRIDE = 64
-MIMIC4_MAX_WIN_TRAIN = 600      # per-record cap (was 5_000); diversity over volume
-MIMIC4_MAX_WIN_EVAL  = 600      # per-record cap val/test (was 10_000)
+MIMIC4_MAX_WIN_TRAIN = 600      # per record, favouring variety over sheer volume
+MIMIC4_MAX_WIN_EVAL  = 600      # the same cap for validation and test
 
-# Target MIMIC-IV channel set (order defines vector layout)
+# The four MIMIC-IV channels wanted, in the order they are stored, with the
+# substitutes accepted when a recording does not carry the first choice.
 MIMIC4_TARGET = ["II", "Pleth", "Resp", "ABP"]
 MIMIC4_ECG_ALTS = ["V", "aVR", "III", "I", "MCL", "MCL1"]
 MIMIC4_4TH_ALTS = ["V", "aVR", "III", "I"]   # substitutes for ABP
@@ -65,15 +74,10 @@ NAN_FRAC_MAX = 0.05
 CLIP_FRAC_MAX = 0.20   # ECG ADC quantisation causes repeated values; 20% catches real clipping
 
 
-# ══════════════════════════════════════════════════════════════════════════════
 # Stage 1 — MIT-BIH record discovery & loading
-# ══════════════════════════════════════════════════════════════════════════════
 
 def list_mitbih_records(mitbih_dir: Path) -> list:
-    """Return sorted list of MIT-BIH record base names (digits only).
-
-    Excludes the '-0' auxiliary annotation files that share the same stem.
-    """
+    """List the MIT-BIH records, ignoring the auxiliary annotation files."""
     stems = {
         p.stem
         for p in mitbih_dir.iterdir()
@@ -83,24 +87,7 @@ def list_mitbih_records(mitbih_dir: Path) -> list:
 
 
 def load_mitbih_record(rec_name: str, mitbih_dir: Path):
-    """Load one MIT-BIH record.
-
-    Parameters
-    ----------
-    rec_name : str
-        Record number as a string, e.g. '100'.
-    mitbih_dir : Path
-        Directory containing the WFDB files.
-
-    Returns
-    -------
-    sig : np.ndarray, shape (N, 2), float64
-        Physical signal (channels: MLII, V5).
-    ann_samples : np.ndarray of int
-        Sample indices of annotations.
-    ann_symbols : list of str
-        Annotation symbols ('N'=normal, others=anomaly).
-    """
+    """Load one MIT-BIH record, with its signal and its beat annotations."""
     rec_path = str(mitbih_dir / rec_name)
     rec = wfdb.rdrecord(rec_path)
     sig = rec.p_signal  # (N, 2)
@@ -116,15 +103,12 @@ def load_mitbih_record(rec_name: str, mitbih_dir: Path):
     return sig, ann_samples, ann_symbols
 
 
-# ══════════════════════════════════════════════════════════════════════════════
 # Stage 2 — MIMIC-IV record discovery & loading
-# ══════════════════════════════════════════════════════════════════════════════
 
 def _select_4_channels(available: list) -> list | None:
-    """Choose exactly 4 channels from *available* following the target priority.
+    """Pick four usable channels from a recording, falling back to substitutes.
 
-    Priority order: II (or ECG alt), Pleth, Resp, ABP (or 4th-channel alt).
-    Returns None if fewer than 4 distinct channels can be formed.
+    Returns nothing if four distinct channels cannot be found.
     """
     avail = set(available)
     selected = []
@@ -156,16 +140,9 @@ def _select_4_channels(available: list) -> list | None:
 
 
 def list_mimic4_candidates(mimic4_dir: Path) -> list:
-    """Scan MIMIC-IV wave tree and return records eligible for processing.
+    """Find the MIMIC-IV records worth using.
 
-    A record is eligible if at least one of its numbered segments provides
-    enough channels to form a valid 4-channel vector.
-
-    Returns
-    -------
-    list of dict, each with keys:
-        record_name, record_dir, channels_present, n_segments, segments
-    where *segments* is a list of (seg_stem, sig_len, sig_name) tuples.
+    A record qualifies if at least one of its segments carries four usable channels.
     """
     candidates = []
     for p100_dir in sorted(mimic4_dir.iterdir()):
@@ -211,15 +188,7 @@ def list_mimic4_candidates(mimic4_dir: Path) -> list:
 
 
 def load_mimic4_segment(seg_stem: str, seg_chans: list, record_dir: Path):
-    """Load one MIMIC-IV segment, resample to MIMIC4_FS_TARGET Hz.
-
-    Returns
-    -------
-    sig : np.ndarray, shape (M, 4), float32
-        Signals in the order chosen by _select_4_channels.
-    chosen : list of str
-        The 4 channel names corresponding to columns in *sig*.
-    """
+    """Load one MIMIC-IV segment and resample it to a common rate."""
     chosen = _select_4_channels(seg_chans)
     if chosen is None:
         return None, None
@@ -273,12 +242,10 @@ def load_mimic4_segment(seg_stem: str, seg_chans: list, record_dir: Path):
     return sig.astype(np.float32), chosen
 
 
-# ══════════════════════════════════════════════════════════════════════════════
 # Stage 3 — Quality filtering helpers
-# ══════════════════════════════════════════════════════════════════════════════
 
 def linear_interp_nan(sig: np.ndarray) -> np.ndarray:
-    """Linearly interpolate NaN values per channel in-place (copy returned)."""
+    """Fill gaps in each channel by interpolating across them."""
     out = sig.copy()
     for c in range(out.shape[1]):
         col = out[:, c]
@@ -293,13 +260,13 @@ def linear_interp_nan(sig: np.ndarray) -> np.ndarray:
 
 
 def window_is_valid(window: np.ndarray) -> bool:
-    """Return True if *window* (shape: win_len × n_chans) passes quality checks.
+    """Decide whether a window is good enough to keep.
 
-    Checks per channel:
-    - Fewer than 5 % NaN after an initial look (before interpolation)
-    - Non-flatline: std ≥ 0.005  (low threshold preserves low-amplitude Resp channel)
-    - Non-clipped: ≤ 20 % of samples at the min or max value  (accommodates
-      11-bit ECG ADC quantisation causing repeated discrete values at the baseline)
+    Each channel is rejected if too much of it is missing, if it barely moves at all,
+    or if too many samples sit at the very top or bottom of the range. The thresholds
+    are deliberately forgiving. Respiration is a genuinely small signal, and the
+    recording equipment repeats values near the baseline, so stricter limits would
+    throw away sound data.
     """
     for c in range(window.shape[1]):
         col = window[:, c]
@@ -319,15 +286,13 @@ def window_is_valid(window: np.ndarray) -> bool:
     return True
 
 
-# ══════════════════════════════════════════════════════════════════════════════
 # Stage 4 — Sliding window extraction
-# ══════════════════════════════════════════════════════════════════════════════
 
 def _make_label_array(n_samples: int, ann_samples: np.ndarray, ann_symbols: list) -> np.ndarray:
-    """Build per-sample label array from MIT-BIH beat annotations.
+    """Turn the beat annotations into a label for every sample.
 
-    Each inter-beat interval is labelled with the symbol of the *next* beat.
-    Normal ('N') → 0, anything else → 1.
+    The stretch leading up to a beat takes that beat's label, since that is where the
+    abnormality shows.
     """
     labels = np.zeros(n_samples, dtype=np.int32)
     if len(ann_samples) == 0:
@@ -352,19 +317,10 @@ def extract_windows_mitbih(
     is_train: bool,
     rng: np.random.Generator,
 ) -> tuple:
-    """Extract sliding windows from a MIT-BIH record.
+    """Cut one MIT-BIH record into windows, with a label for each.
 
-    Parameters
-    ----------
-    sig : (N, 2) float array  – physical signal
-    ann_samples, ann_symbols  – beat annotations
-    is_train : bool           – determines stride and whether to subsample
-    rng : np.random.Generator
-
-    Returns
-    -------
-    windows : (M, 256) float32  – flattened channel-major vectors
-    labels  : (M,)   int32      – 0 = normal, 1 = anomaly
+    Training uses a fine step and then thins the result, so the windows are varied
+    rather than nearly identical. Validation and test use a coarser step.
     """
     stride = MITBIH_TRAIN_STRIDE if is_train else MITBIH_TEST_STRIDE
     win = MITBIH_WIN
@@ -410,7 +366,7 @@ def extract_windows_mimic4(
     is_train: bool,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """Extract sliding windows from a MIMIC-IV segment (already at 125 Hz).
+    """Cut one MIMIC-IV segment into windows.
 
     Each window: 128 samples per channel → downsample to 32 → flatten → (128,).
 
@@ -450,9 +406,9 @@ def extract_windows_mimic4(
         if not window_is_valid(w):
             continue
         w = linear_interp_nan(w)
-        # Downsample each channel 128 → 32 (every 4th sample). The segment was
-        # already anti-alias low-pass filtered in load_mimic4_segment, so plain
-        # decimation here is correct AND cheap (no per-window filtering).
+        # Keep every fourth sample. The segment was already smoothed when it was
+        # loaded, so nothing is lost by simply dropping samples here, and doing it
+        # this way avoids filtering every window separately.
         chan_vecs = []
         for c in range(4):
             col = w[:, c] if c < n_chans else np.zeros(win, dtype=np.float32)
@@ -470,12 +426,10 @@ def extract_windows_mimic4(
     return np.array(windows, dtype=np.float32)
 
 
-# ══════════════════════════════════════════════════════════════════════════════
 # Stage 5 — Normalisation (z-score per channel)
-# ══════════════════════════════════════════════════════════════════════════════
 
 def fit_scaler_mitbih(windows: np.ndarray) -> StandardScaler:
-    """Fit a 2-channel z-score scaler on MIT-BIH training windows.
+    """Work out the scaling for MIT-BIH from the training windows only.
 
     Window layout: [ch0 × 128, ch1 × 128] → treat first 128 cols as ch0, etc.
     """
@@ -488,7 +442,7 @@ def fit_scaler_mitbih(windows: np.ndarray) -> StandardScaler:
 
 
 def apply_scaler_mitbih(windows: np.ndarray, scaler: StandardScaler) -> np.ndarray:
-    """Apply per-channel z-score to MIT-BIH windows."""
+    """Scale MIT-BIH windows, one channel at a time."""
     out = windows.astype(np.float32, copy=True)
     out[:, :MITBIH_WIN] = (out[:, :MITBIH_WIN] - scaler.mean_[0]) / scaler.scale_[0]
     out[:, MITBIH_WIN:] = (out[:, MITBIH_WIN:] - scaler.mean_[1]) / scaler.scale_[1]
@@ -496,10 +450,7 @@ def apply_scaler_mitbih(windows: np.ndarray, scaler: StandardScaler) -> np.ndarr
 
 
 def fit_scaler_mimic4(windows: np.ndarray, n_chans: int = 4) -> StandardScaler:
-    """Fit a per-channel z-score scaler on MIMIC-IV training windows.
-
-    Window layout: [ch0 × 32, ch1 × 32, ch2 × 32, ch3 × 32].
-    """
+    """Work out the scaling for MIMIC-IV from the training windows only."""
     cols = [
         windows[:, c * MIMIC4_WIN_DS: (c + 1) * MIMIC4_WIN_DS].reshape(-1)
         for c in range(n_chans)
@@ -511,7 +462,7 @@ def fit_scaler_mimic4(windows: np.ndarray, n_chans: int = 4) -> StandardScaler:
 
 
 def apply_scaler_mimic4(windows: np.ndarray, scaler: StandardScaler, n_chans: int = 4) -> np.ndarray:
-    """Apply per-channel z-score to MIMIC-IV windows."""
+    """Scale MIMIC-IV windows, one channel at a time."""
     out = windows.astype(np.float32, copy=True)
     for c in range(n_chans):
         s, e = c * MIMIC4_WIN_DS, (c + 1) * MIMIC4_WIN_DS
@@ -520,7 +471,7 @@ def apply_scaler_mimic4(windows: np.ndarray, scaler: StandardScaler, n_chans: in
 
 
 def invert_scaler_mimic4(windows: np.ndarray, scaler: StandardScaler, n_chans: int = 4) -> np.ndarray:
-    """Inverse of apply_scaler_mimic4: map per-channel z-scored values back to raw units."""
+    """Undo the scaling, putting the windows back into their original units."""
     out = windows.astype(np.float32, copy=True)
     for c in range(n_chans):
         s, e = c * MIMIC4_WIN_DS, (c + 1) * MIMIC4_WIN_DS
@@ -528,24 +479,14 @@ def invert_scaler_mimic4(windows: np.ndarray, scaler: StandardScaler, n_chans: i
     return out
 
 
-# ══════════════════════════════════════════════════════════════════════════════
 # Stage 6 — Patient-level train / val / test split
-# ══════════════════════════════════════════════════════════════════════════════
 
 def patient_split(records: list, ratios=(0.70, 0.15, 0.15), seed: int = SEED):
-    """Split a list of record IDs at the patient level (70 / 15 / 15 %).
+    """Divide the records between training, validation and test.
 
-    Parameters
-    ----------
-    records : list
-        All patient/record identifiers.
-    ratios : tuple of float
-        Fractions for (train, val, test).  Must sum to 1.0.
-    seed : int
-
-    Returns
-    -------
-    (train_records, val_records, test_records)
+    The split is made by record, not by window, so no patient can contribute to more
+    than one split. Without that, windows from the same patient would appear on both
+    sides and the test scores would flatter the models.
     """
     rng = np.random.default_rng(seed)
     records = list(records)
@@ -556,25 +497,24 @@ def patient_split(records: list, ratios=(0.70, 0.15, 0.15), seed: int = SEED):
     return records[:n_train], records[n_train: n_train + n_val], records[n_train + n_val:]
 
 
-# ══════════════════════════════════════════════════════════════════════════════
 # Stage 7 — Synthetic anomaly injection for MIMIC-IV test set
-# ══════════════════════════════════════════════════════════════════════════════
 
-# Synthetic ICU artefact taxonomy follows surveys of bedside-monitor artefacts,
-# e.g. Fernando et al., "Deep learning for medical anomaly detection — A survey,"
-# ACM Comput. Surv. 2021 [14].
+# The five faults injected here are the ones bedside monitors actually produce,
+# following the survey by Fernando et al. [14].
 _ANOMALY_TYPES = ["flatline", "spike", "clipping", "noise_burst", "baseline_drift"]
 
-# Post-z-score, each channel has ~unit global std, so magnitudes scale by 1.0.
+# After scaling every channel varies by about one, so the fault sizes below are in
+# those units.
 SIGMA_REF = 1.0
-CHAN_STD_FLOOR = 0.3   # only corrupt a channel that actually varies in-window
+CHAN_STD_FLOOR = 0.3   # do not corrupt a channel that is already flat
 
 
 def _pick_target_channel(window: np.ndarray, rng: np.random.Generator) -> int:
-    """Pick a channel with real in-window variation (avoids null injections).
+    """Choose a channel to corrupt, preferring one that actually varies.
 
-    Returns the index of a uniformly-chosen channel whose 32-sample sub-vector
-    has std >= CHAN_STD_FLOOR; if none qualify, the most-varying channel.
+    Injecting a fault into a channel that is already flat would produce a window
+    labelled anomalous with nothing in it to find. If no channel varies enough, the
+    liveliest one is used.
     """
     stds = [float(np.std(window[c * MIMIC4_WIN_DS:(c + 1) * MIMIC4_WIN_DS]))
             for c in range(4)]
@@ -585,27 +525,16 @@ def _pick_target_channel(window: np.ndarray, rng: np.random.Generator) -> int:
 
 
 def inject_anomaly(window: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Inject one clearly-detectable synthetic anomaly into a (128,) window.
+    """Corrupt one channel of a window with a single synthetic fault.
 
-    Five recalibrated ICU-artefact types corrupt one 32-sample channel sub-vector.
-    The target channel is guaranteed to carry real variation (see
-    _pick_target_channel) and additive magnitudes scale by the global post-z-score
-    channel std (SIGMA_REF = 1.0), so no injection is near-null:
-        flatline       – replace a varying channel with its mean value
-        spike          – 1-3 samples set to mean ± 6σ
-        clipping       – hard clip to the [20th, 80th] percentile band (≈40% of
-                         samples clamped)
-        noise_burst    – additive Gaussian noise (σ = 3σ) on a 12-sample burst
-        baseline_drift – linear ramp 0 → 3.5σ across the channel
+    One of five faults is chosen at random. A flatline replaces the channel with its
+    own average. A spike pushes a few samples far out. Clipping flattens the peaks
+    and troughs. A noise burst adds random noise over a short stretch. A drift ramps
+    the whole channel away from its baseline.
 
-    Parameters
-    ----------
-    window : (128,) float32
-    rng    : seeded random generator
-
-    Returns
-    -------
-    corrupted window : (128,) float32
+    The sizes are set well above the normal variation of the channel, and the target
+    channel is one that actually moves, so every injected fault is genuinely there to
+    be found.
     """
     w = window.copy()
     atype = _ANOMALY_TYPES[int(rng.integers(0, len(_ANOMALY_TYPES)))]
@@ -637,18 +566,10 @@ def inject_anomaly(window: np.ndarray, rng: np.random.Generator) -> np.ndarray:
 
 
 def inject_anomalies(windows: np.ndarray, fraction: float = 0.30, seed: int = SEED):
-    """Inject synthetic anomalies into *fraction* of MIMIC-IV test windows.
+    """Corrupt a share of the MIMIC-IV test windows and label them.
 
-    Parameters
-    ----------
-    windows  : (M, 128) float32
-    fraction : proportion of windows to corrupt (default 0.30)
-    seed     : random seed
-
-    Returns
-    -------
-    windows_out : (M, 128) float32  – some windows now corrupted
-    labels      : (M,) int32        – 0 = normal, 1 = anomaly
+    MIMIC-IV carries no anomaly labels of its own, so the test set has to be built.
+    Which windows are chosen, and what happens to each, is fixed by the seed.
     """
     rng = np.random.default_rng(seed)
     n = len(windows)
@@ -664,22 +585,18 @@ def inject_anomalies(windows: np.ndarray, fraction: float = 0.30, seed: int = SE
     return out, labels
 
 
-# ══════════════════════════════════════════════════════════════════════════════
 # Stage 8 — Save helpers
-# ══════════════════════════════════════════════════════════════════════════════
 
 def _save(path: Path, arr: np.ndarray) -> None:
-    """Save numpy array, creating parent directories as needed."""
+    """Write an array to disk, making the folder first if it is missing."""
     path.parent.mkdir(parents=True, exist_ok=True)
     np.save(path, arr)
 
 
-# ══════════════════════════════════════════════════════════════════════════════
 # Main pipeline — MIT-BIH
-# ══════════════════════════════════════════════════════════════════════════════
 
 def process_mitbih():
-    """Run the full MIT-BIH pipeline and save outputs to data/processed/."""
+    """Run the whole MIT-BIH pipeline and write out its arrays."""
     print("\n" + "=" * 60)
     print("MIT-BIH Arrhythmia Database")
     print("=" * 60)
@@ -751,12 +668,10 @@ def process_mitbih():
     print("  Saved scaler_mitbih.pkl")
 
 
-# ══════════════════════════════════════════════════════════════════════════════
 # Main pipeline — MIMIC-IV
-# ══════════════════════════════════════════════════════════════════════════════
 
 def process_mimic4():
-    """Run the full MIMIC-IV pipeline and save outputs to data/processed/."""
+    """Run the whole MIMIC-IV pipeline and write out its arrays."""
     print("\n" + "=" * 60)
     print("MIMIC-IV Waveform Database")
     print("=" * 60)
@@ -865,12 +780,10 @@ def process_mimic4():
     print("  Saved scaler_mimic4.pkl")
 
 
-# ══════════════════════════════════════════════════════════════════════════════
 # Summary
-# ══════════════════════════════════════════════════════════════════════════════
 
 def print_summary():
-    """Print a human-readable summary of all saved processed outputs."""
+    """Print a summary of everything that was written."""
     print("\n" + "=" * 60)
     print("OUTPUT SUMMARY")
     print("=" * 60)
@@ -895,9 +808,7 @@ def print_summary():
             )
 
 
-# ══════════════════════════════════════════════════════════════════════════════
 # Entry point
-# ══════════════════════════════════════════════════════════════════════════════
 
 if __name__ == "__main__":
     process_mitbih()
