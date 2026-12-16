@@ -23,7 +23,7 @@ permits reuse with attribution, and both are attributed inline in the source.
 | Dilated residual block (`TemporalBlock`) | `src/models/tcn_ae.py` | [locuslab/TCN](https://github.com/locuslab/TCN) | MIT |
 | Encoder ansatz and swap-test model | `src/qae_timing_probe.py`, `src/qae_classiq.py` | [Classiq/classiq-library](https://github.com/Classiq/classiq-library), `algorithms/QML/quantum_autoencoder/quantum_autoencoder.ipynb` | MIT |
 
-No other file in this archive contains code taken from an external source.
+No other file in this repository contains code taken from an external source.
 
 ---
 
@@ -72,7 +72,7 @@ to the notebook.
 `src/qae_timing_probe.py` is the closest to the source. Its `encoder_ansatz` is the
 notebook's function, with only the data loader changed, and the file says so in its own
 docstring. It is a throwaway measurement tool that built nothing the trainer reuses; it is
-retained in the archive because it produced the synthesis-versus-execution timings that
+retained in the repository because it produced the synthesis-versus-execution timings that
 justified moving training to a local engine.
 
 The model actually used for every reported result is not that ansatz. `src/qae_classiq.py`
