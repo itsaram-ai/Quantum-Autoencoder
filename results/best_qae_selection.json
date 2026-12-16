@@ -1,0 +1,164 @@
+{
+  "canonical_n_layers": 3,
+  "selection_rule": {
+    "mitbih": "max validation ROC-AUC (val has anomalies)",
+    "mimic4": "min best_val_loss (val is anomaly-free)",
+    "note": "capacity (n_layers) fixed a priori; select compression m only; never select on accuracy (threshold-dependent under imbalance)"
+  },
+  "datasets": {
+    "mimic4": {
+      "selection": {
+        "selection_signal": "best_val_loss",
+        "selection_value": 0.019746311008930206,
+        "candidates": [
+          {
+            "run_name": "qae_mimic4_m3_L3",
+            "m": 3,
+            "params": 50,
+            "best_val_loss": 0.39819568395614624,
+            "test_roc_auc": 0.5433338456269177
+          },
+          {
+            "run_name": "qae_mimic4_m4_L3",
+            "m": 4,
+            "params": 48,
+            "best_val_loss": 0.2182205766439438,
+            "test_roc_auc": 0.5530266159541462
+          },
+          {
+            "run_name": "qae_mimic4_m5_L3",
+            "m": 5,
+            "params": 46,
+            "best_val_loss": 0.03890303149819374,
+            "test_roc_auc": 0.5572649251441675
+          },
+          {
+            "run_name": "qae_mimic4_m6_L3",
+            "m": 6,
+            "params": 44,
+            "best_val_loss": 0.019746311008930206,
+            "test_roc_auc": 0.5631412521712456
+          }
+        ],
+        "winner": {
+          "run_name": "qae_mimic4_m6_L3",
+          "m": 6,
+          "params": 44,
+          "selection_signal": "best_val_loss",
+          "selection_value": 0.019746311008930206
+        },
+        "winner_test_metrics": {
+          "roc_auc": 0.5631412521712456,
+          "precision": 0.45182724252491696,
+          "recall": 0.3254453602765222,
+          "f1": 0.3783616692426584,
+          "accuracy": 0.6792023928215354,
+          "threshold": 0.07041099369525904,
+          "confusion": {
+            "tp": 2448,
+            "tn": 14583,
+            "fp": 2970,
+            "fn": 5074
+          },
+          "threshold_rule": "percentile"
+        }
+      },
+      "best_classical_baseline": {
+        "run_name": "tcn_ae_mimic4_l16",
+        "model": "tcn_ae",
+        "latent_dim": 16,
+        "params": 48852,
+        "test_metrics": {
+          "roc_auc": 0.7172027473659635,
+          "precision": 0.7012374779021803,
+          "recall": 0.4746078170699282,
+          "f1": 0.566082613176881,
+          "threshold": 0.008460745913907884,
+          "confusion": {
+            "tp": 3570,
+            "tn": 16032,
+            "fp": 1521,
+            "fn": 3952
+          },
+          "threshold_rule": "percentile",
+          "accuracy": 0.7817347956131605
+        }
+      }
+    },
+    "mitbih": {
+      "selection": {
+        "selection_signal": "val_roc_auc",
+        "selection_value": 0.3798165590226946,
+        "candidates": [
+          {
+            "run_name": "qae_mitbih_m5_L3",
+            "m": 5,
+            "params": 54,
+            "best_val_loss": 0.1544046849012375,
+            "test_roc_auc": 0.6682384193221985,
+            "val_roc_auc": 0.3798165590226946
+          },
+          {
+            "run_name": "qae_mitbih_m6_L3",
+            "m": 6,
+            "params": 52,
+            "best_val_loss": 0.011005138978362083,
+            "test_roc_auc": 0.36141964265513127,
+            "val_roc_auc": 0.3342681400042944
+          },
+          {
+            "run_name": "qae_mitbih_m7_L3",
+            "m": 7,
+            "params": 50,
+            "best_val_loss": 0.002997591160237789,
+            "test_roc_auc": 0.33286756053489686,
+            "val_roc_auc": 0.3232701663158668
+          }
+        ],
+        "winner": {
+          "run_name": "qae_mitbih_m5_L3",
+          "m": 5,
+          "params": 54,
+          "selection_signal": "val_roc_auc",
+          "selection_value": 0.3798165590226946
+        },
+        "winner_test_metrics": {
+          "roc_auc": 0.6682384193221985,
+          "precision": 0.39893085742421047,
+          "recall": 1.0,
+          "f1": 0.5703367758414368,
+          "threshold": 0.0003083944320678711,
+          "confusion": {
+            "tp": 28358,
+            "tn": 0,
+            "fp": 42727,
+            "fn": 0
+          },
+          "threshold_rule": "max_f1",
+          "accuracy": 0.39893085742421047
+        }
+      },
+      "best_classical_baseline": {
+        "run_name": "lstm_ae_mitbih_l4",
+        "model": "lstm_ae",
+        "latent_dim": 4,
+        "params": 36038,
+        "test_metrics": {
+          "roc_auc": 0.758800361951372,
+          "precision": 0.5689559678759346,
+          "recall": 0.724486917272022,
+          "f1": 0.6373704783768691,
+          "threshold": 0.23114705085754395,
+          "confusion": {
+            "tp": 20545,
+            "tn": 27162,
+            "fp": 15565,
+            "fn": 7813
+          },
+          "threshold_rule": "max_f1",
+          "accuracy": 0.6711261166209468
+        }
+      }
+    }
+  }
+}

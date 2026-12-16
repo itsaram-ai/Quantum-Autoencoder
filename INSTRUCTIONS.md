@@ -1,16 +1,15 @@
 # Using the software
 
-This is the instruction manual for the code in this archive: what you need, how to get
+This is the instruction manual for the code in this repository: what you need, how to get
 the data, what to run in what order, what each step produces, and how to tell whether it
 worked.
 
-**Start at section 4 if you only want to run the models.** The prepared arrays are already
-in `data/processed/`, so training and evaluation work straight away and the 13 GB of raw
-recordings is only needed to rerun `src/prepare_data.py` itself. Sections 2 and 3 cover
-that step for completeness.
+**The datasets are not in this repository.** To run the models, first download the two
+PhysioNet datasets (section 2) and build the prepared arrays (section 3), then train
+(section 4).
 
-The reported numbers can also be read straight out of `results/` without running anything,
-and the figures redrawn from saved output in seconds. Those are sections 5 and 6.
+The reported numbers can be read straight out of `results/` without running anything, and
+most of the figures redrawn from saved output in seconds. Those are sections 5 and 6.
 
 ---
 
@@ -33,9 +32,8 @@ Installing `torch` from PyPI gives a CPU-only build. The reported runs used
 code runs correctly either way, because every config sets `device: auto`, but training on
 CPU is several times slower.
 
-**Disk and memory.** The prepared arrays already take 1.7 GB, and training adds
-checkpoints and results on top. Allow another 13 GB if you also download the raw
-recordings. 16 GB of RAM, because the MIT-BIH training array is 696 MB and is loaded
+**Disk and memory.** About 13 GB for the raw recordings, 1.7 GB for the prepared arrays,
+and a little more for the checkpoints and results that training adds. 16 GB of RAM, because the MIT-BIH training array is 696 MB and is loaded
 whole.
 
 **A Classiq account** only for the optional cloud steps in section 7. No reported result
@@ -45,10 +43,7 @@ depends on them.
 
 ## 2. Getting the data
 
-**Only needed to rerun `src/prepare_data.py`.** Its output is already in
-`data/processed/`, so skip to section 4 unless you want to rebuild those arrays yourself.
-
-Neither raw dataset is in this archive. Both are open access on PhysioNet with no
+Neither raw dataset is in this repository. Both are open access on PhysioNet with no
 credentialing and no data use agreement. They go into `data/raw/` in exactly this layout,
 because `src/prepare_data.py` holds these paths as constants and will not look elsewhere.
 
@@ -86,10 +81,6 @@ pipeline injects synthetic ones into its test split.
 ---
 
 ## 3. Preparing the data
-
-**Already done.** The output of this step is in `data/processed/`. Rerunning it overwrites
-those files, so only do so if you have downloaded the raw recordings and want to rebuild
-them.
 
 ```bash
 python src/prepare_data.py
@@ -216,7 +207,7 @@ threshold and the rule that chose it, the hyperparameters, the parameter count, 
 runtime, the seed and the device. It has 43 rows, the 40 trained runs and the 3 shot-based
 checks, and it is rebuilt from the per-run files every time a model trains.
 
-| Where in the dissertation | File in this archive |
+| Where in the dissertation | File in this repository |
 |---|---|
 | Headline results, Table 5.1 | `results/master_results.csv` |
 | Quantum capacity grid, Table 5.2 | `results/master_results.csv`, the `qae_mitbih_*` rows |
@@ -283,9 +274,10 @@ python scripts/make_threeway_figures.py
 | `make_qae_figures.py` | `docs/fig_capacity_heatmap.png`, `docs/fig_auc_vs_compression.png` | Figures 5.9 and 5.18 |
 | `make_threeway_figures.py` | `results/roc_overlay_mitbih.png`, `results/roc_overlay_mimic4.png`, `results/params_vs_auc.png`, `results/rq2_threeway_mitbih.png`, `results/rq2_threeway_mimic4.png`, `results/per_type_detection_mimic4.png` | Figures 5.12 to 5.17 |
 
-`plot_rq2.py` and `make_qae_figures.py` read `results/` alone. `make_threeway_figures.py`
-also reads `data/processed/mimic4_test_labels.npy` for the per-anomaly-type panel. All
-three work on the archive as shipped.
+`plot_rq2.py` and `make_qae_figures.py` read the committed `results/` alone, so they work
+straight after cloning. `make_threeway_figures.py` also reads each run's `_roc.npz` and
+`_test_scores.npy`, which are not committed, and `data/processed/mimic4_test_labels.npy`
+for the per-anomaly-type panel, so it needs the training runs in section 4 first.
 
 The score histograms and loss curves in `results/` are written during training and cannot
 be redrawn without it.

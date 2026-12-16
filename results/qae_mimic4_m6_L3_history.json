@@ -1,0 +1,137 @@
+{
+  "run_name": "qae_mimic4_m6_L3",
+  "config": {
+    "dataset": "mimic4",
+    "model_name": "qae",
+    "seed": 42,
+    "device": "auto",
+    "model": {
+      "coded_qubits": 6,
+      "latent_dim": 6
+    },
+    "qae": {
+      "bound": 0.0,
+      "precision": "float32",
+      "n_layers": 3,
+      "n_seeds": 5,
+      "score_mode": "trash",
+      "m_sweep": [
+        3,
+        4,
+        5,
+        6
+      ],
+      "num_shots": 4096,
+      "shot_check_subset": 200,
+      "shot_check_backend": "simulator"
+    },
+    "train": {
+      "lr": 0.1,
+      "max_epochs": 80,
+      "patience": 12,
+      "batch_size": 1024
+    },
+    "data": {
+      "n_train": null,
+      "n_val": null,
+      "n_test": null
+    },
+    "eval": {
+      "threshold_rule": "percentile",
+      "percentile": 95
+    },
+    "paths": {
+      "checkpoint_dir": "checkpoints",
+      "results_dir": "results",
+      "cache_dir": "cache/qae_synth"
+    }
+  },
+  "n_params": 44,
+  "n_qubits": 7,
+  "trash_qubits": 1,
+  "total_qubits": 9,
+  "n_layers": 3,
+  "score_mode": "trash",
+  "circuit_depth": null,
+  "bound": 0.0,
+  "backend": "local_statevector",
+  "train_runtime_s": 463.4665864999988,
+  "epochs_run": 15,
+  "best_epoch": 3,
+  "best_seed": 46,
+  "best_val_loss": 0.019746311008930206,
+  "n_seeds": 5,
+  "seed_val_scores": [
+    {
+      "seed": 42,
+      "val_score": 0.01984579674899578,
+      "best_epoch": 20,
+      "epochs_run": 32
+    },
+    {
+      "seed": 43,
+      "val_score": 0.02711980976164341,
+      "best_epoch": 18,
+      "epochs_run": 30
+    },
+    {
+      "seed": 44,
+      "val_score": 0.019807560369372368,
+      "best_epoch": 17,
+      "epochs_run": 29
+    },
+    {
+      "seed": 45,
+      "val_score": 0.02710321918129921,
+      "best_epoch": 9,
+      "epochs_run": 21
+    },
+    {
+      "seed": 46,
+      "val_score": 0.019746311008930206,
+      "best_epoch": 3,
+      "epochs_run": 15
+    }
+  ],
+  "val_score_mean": 0.022724539414048193,
+  "val_score_std": 0.0035820945951860563,
+  "history": {
+    "train_loss": [
+      0.08242881289618663,
+      0.030314349560148907,
+      0.030255491711772452,
+      0.0302476540115873,
+      0.03034377901061281,
+      0.030277209840843998,
+      0.030252876877904327,
+      0.03025803930491561,
+      0.03026421818511128,
+      0.030301384193034922,
+      0.03027297361275656,
+      0.030278665561900276,
+      0.030294491862240976,
+      0.03025528917931689,
+      0.030274165528823237
+    ],
+    "val_loss": [
+      0.02020646631717682,
+      0.019758863374590874,
+      0.019746311008930206,
+      0.021036427468061447,
+      0.020028702914714813,
+      0.01980922929942608,
+      0.019870826974511147,
+      0.01991448551416397,
+      0.020506544038653374,
+      0.020059138536453247,
+      0.01984168402850628,
+      0.020364144816994667,
+      0.01989153027534485,
+      0.01996665447950363,
+      0.02295282483100891
+    ]
+  },
+  "resource": null,
+  "torch_version": "2.11.0+cu128",
+  "device_name": "local_statevector (cuda)"
+}
