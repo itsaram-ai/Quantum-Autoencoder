@@ -1,0 +1,4 @@
+dataset,run_name,coded_qubits,n_layers,n_params,n_windows,num_shots,backend,shot_roc_auc,statevector_subset_roc_auc,auc_abs_diff,full_test_statevector_roc_auc,shot_precision,shot_recall,shot_f1,threshold,threshold_rule
+mitbih,qae_mitbih_m5_L3,5,3,54,200,4096,classiq_cloud_simulator,0.6560,0.6550,0.0010,0.6682,0.4000,1.0000,0.5714,0.000308,statevector_threshold_reused
+mimic4,qae_mimic4_m6_L3,6,3,44,200,4096,classiq_cloud_simulator,0.5884,0.5876,0.0008,0.5631,0.4800,0.4000,0.4364,0.070411,statevector_threshold_reused
+mitbih,qae_mitbih_m5_L3,5,3,54,2000,4096,classiq_cloud_simulator,0.6651,0.6651,0.0000,0.6682,0.4000,1.0000,0.5714,0.000308,statevector_threshold_reused

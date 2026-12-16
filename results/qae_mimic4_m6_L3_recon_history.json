@@ -1,0 +1,145 @@
+{
+  "run_name": "qae_mimic4_m6_L3_recon",
+  "config": {
+    "dataset": "mimic4",
+    "model_name": "qae",
+    "seed": 42,
+    "device": "auto",
+    "model": {
+      "coded_qubits": 6,
+      "latent_dim": 6
+    },
+    "qae": {
+      "bound": 0.0,
+      "precision": "float32",
+      "n_layers": 3,
+      "n_seeds": 5,
+      "score_mode": "reconstruction",
+      "m_sweep": [
+        3,
+        4,
+        5,
+        6
+      ],
+      "num_shots": 4096,
+      "shot_check_subset": 200,
+      "shot_check_backend": "simulator"
+    },
+    "train": {
+      "lr": 0.1,
+      "max_epochs": 80,
+      "patience": 12,
+      "batch_size": 1024
+    },
+    "data": {
+      "n_train": null,
+      "n_val": null,
+      "n_test": null
+    },
+    "eval": {
+      "threshold_rule": "percentile",
+      "percentile": 95
+    },
+    "paths": {
+      "checkpoint_dir": "checkpoints",
+      "results_dir": "results",
+      "cache_dir": "cache/qae_synth"
+    }
+  },
+  "n_params": 44,
+  "n_qubits": 7,
+  "trash_qubits": 1,
+  "total_qubits": 9,
+  "n_layers": 3,
+  "score_mode": "reconstruction",
+  "circuit_depth": null,
+  "bound": 0.0,
+  "backend": "local_statevector",
+  "train_runtime_s": 421.43105839996133,
+  "epochs_run": 19,
+  "best_epoch": 7,
+  "best_seed": 46,
+  "best_val_loss": 0.037614475935697556,
+  "n_seeds": 5,
+  "seed_val_scores": [
+    {
+      "seed": 42,
+      "val_score": 0.09270268678665161,
+      "best_epoch": 8,
+      "epochs_run": 20
+    },
+    {
+      "seed": 43,
+      "val_score": 0.05104759708046913,
+      "best_epoch": 23,
+      "epochs_run": 35
+    },
+    {
+      "seed": 44,
+      "val_score": 0.04892272874712944,
+      "best_epoch": 8,
+      "epochs_run": 20
+    },
+    {
+      "seed": 45,
+      "val_score": 0.05167979374527931,
+      "best_epoch": 9,
+      "epochs_run": 21
+    },
+    {
+      "seed": 46,
+      "val_score": 0.037614475935697556,
+      "best_epoch": 7,
+      "epochs_run": 19
+    }
+  ],
+  "val_score_mean": 0.05639345645904541,
+  "val_score_std": 0.018855338330031026,
+  "history": {
+    "train_loss": [
+      0.15660639002739601,
+      0.08815442501098547,
+      0.08796549451164674,
+      0.07744985910713245,
+      0.057399531257320474,
+      0.05719183656891742,
+      0.0571070193378504,
+      0.056981770095913126,
+      0.05699587977840305,
+      0.057038335353439044,
+      0.0570286726238593,
+      0.05712088008357298,
+      0.05692156646330676,
+      0.05689645753334103,
+      0.05695362493505635,
+      0.05753823166436875,
+      0.0571127149145888,
+      0.057022936726984004,
+      0.05707964458229588
+    ],
+    "val_loss": [
+      0.05968866124749184,
+      0.05936107411980629,
+      0.059948135167360306,
+      0.040864743292331696,
+      0.03945852443575859,
+      0.038522977381944656,
+      0.037614475935697556,
+      0.03794100508093834,
+      0.038646548986434937,
+      0.03893978148698807,
+      0.04022020101547241,
+      0.037974242120981216,
+      0.03820270672440529,
+      0.03889722749590874,
+      0.04613189399242401,
+      0.0410202294588089,
+      0.03917994350194931,
+      0.040414128452539444,
+      0.037746578454971313
+    ]
+  },
+  "resource": null,
+  "torch_version": "2.11.0+cu128",
+  "device_name": "local_statevector (cuda)"
+}

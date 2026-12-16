@@ -1,0 +1,2 @@
+run_name,model,dataset,roc_auc,accuracy,precision,recall,f1,threshold,threshold_rule,hidden_size,num_layers,latent_dim,params,best_val_loss,train_runtime_s,seed,device
+throwaway,qae,mitbih,0.5708,0.39,0.3939,0.975,0.5612,0.7885624170303345,max_f1,,,5,54,0.8253,0.1,42,local_statevector (cpu)
